@@ -216,6 +216,14 @@ class ConnectionStatesTest {
     }
 
     @Test
+    fun activitySummaryOpensOnlyWaitingRequests() {
+        show(link(LinkPhase.Online), connected = true)
+        compose.onNodeWithTag("agent-overview").performClick()
+        compose.onNodeWithText("Add clamp helper to math module").assertIsDisplayed()
+        compose.onNodeWithText("Fix flaky WebSocket reconnect").assertDoesNotExist()
+    }
+
+    @Test
     fun connectingIsQuietAndNothingLocks() {
         selected.value = "clamp"
         show(

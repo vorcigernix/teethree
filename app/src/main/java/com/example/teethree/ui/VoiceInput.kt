@@ -460,32 +460,28 @@ private fun speechWords(text: String) =
 internal fun approvalKeyword(decision: String): String? =
     when (decision) {
         "accept" -> "allow"
-        "acceptForSession",
-        "acceptAlways" -> "always"
         "decline" -> "no"
         "cancel" -> "stop"
         else -> null
     }
 
-/**
- * Maps a short spoken answer to one of the offered decisions. Anything longer than a few words is
- * treated as a message to the agent instead, so steering never approves by accident.
- */
+/** Only complete, unambiguous commands may act on an approval. */
 internal fun approvalDecision(text: String, decisions: List<String>): String? {
-    val words = speechWords(text).filterNot { it in setOf("please", "it", "that", "ok", "okay") }
-    if (words.isEmpty() || words.size > 3) return null
-    val always = words.any { it == "always" }
-    val wanted =
-        when {
-            always -> listOf("acceptForSession", "acceptAlways")
-            words.first() in setOf("allow", "yes", "yeah", "yep", "approve", "accept", "sure") ->
-                listOf("accept")
-            words.first() in setOf("no", "nope", "decline", "deny", "reject", "don't") ->
-                listOf("decline")
-            words.first() == "stop" -> listOf("cancel")
-            else -> emptyList()
-        }
-    return wanted.firstOrNull { it in decisions }
+    val command = speechWords(text).joinToString(" ")
+    val decision = when (command) {
+        "allow", "allow once", "allow it", "yes", "yes please", "approve", "accept" -> "accept"
+        "no", "no thanks", "decline", "decline it", "deny", "reject" -> "decline"
+        "stop" -> "cancel"
+        else -> null
+    }
+    return decision?.takeIf { it in decisions }
+}
+
+internal fun ambiguousApproval(text: String): Boolean {
+    val words = speechWords(text)
+    return "always" in words || words.size <= 5 && words.any {
+        it in setOf("yes", "allow", "approve", "accept", "no", "decline", "deny", "reject", "stop")
+    }
 }
 
 /** Plain text for reading a markdown reply aloud: code is skipped, markup is dropped. */
@@ -520,6 +516,8 @@ internal fun rememberVoiceStarter(
 ): (hold: Boolean) -> Unit {
     val context = LocalContext.current
     val latest = rememberUpdatedState(onResult)
+    // Keep the request visible at capture start, including permission and external UI round trips.
+    val capture = remember(voice) { mutableStateOf<((String, VoiceFinish) -> Unit)?>(null) }
     val dictation =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             if (it.resultCode == Activity.RESULT_OK)
@@ -528,7 +526,7 @@ internal fun rememberVoiceStarter(
                     ?.firstOrNull()
                     ?.let { text ->
                         voice.noteExternalCapture()
-                        latest.value(text, VoiceFinish.Send)
+                        capture.value?.invoke(text, VoiceFinish.Send)
                     }
         }
     val systemDictation = {
@@ -551,16 +549,17 @@ internal fun rememberVoiceStarter(
     }
     val permission =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) voice.start { text, finish -> latest.value(text, finish) }
+            if (granted) capture.value?.let { voice.start(onDone = it) }
             else systemDictation()
         }
     return remember(voice) {
         { hold ->
+            capture.value = latest.value
             when {
                 !voice.available -> systemDictation()
                 ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED ->
-                    voice.start(hold) { text, finish -> latest.value(text, finish) }
+                    voice.start(hold, latest.value)
                 else -> permission.launch(Manifest.permission.RECORD_AUDIO)
             }
         }

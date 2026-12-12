@@ -514,6 +514,8 @@ class ProtocolTest {
         val server = okhttp3.mockwebserver.MockWebServer()
         val shellAcknowledged = CompletableDeferred<Unit>()
         val familyShellAcknowledged = CompletableDeferred<Unit>()
+        val response = CompletableDeferred<JsonObject>()
+        val queuedProjection = """{"runtimeRequests":[{"id":"approval","kind":"command","status":"pending","responseCapability":{"type":"live"}}],"visibleTurnItems":[{"sourceThreadId":"other","sourceItemId":"ask","visibility":"local","item":{"id":"ask","type":"approval_request","requestId":"approval","prompt":"Run tests?"}}]}"""
         val shellSocket = CompletableDeferred<WebSocket>()
         var archived = false
         var shellId = ""
@@ -640,10 +642,19 @@ class ProtocolTest {
                                                         """{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":{"threads":[${if (archived) thread else ""}]}}}"""
                                                     )
                                                 "orchestration.subscribeThread" ->
-                                                    webSocket.send(
+                                                    if (frame.obj("payload").string("threadId") == "other")
+                                                        webSocket.send(
+                                                            """{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","projection":$queuedProjection}]}"""
+                                                        )
+                                                    else webSocket.send(
                                                         """{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","projection":{"visibleTurnItems":[{"sourceThreadId":"thread","sourceItemId":"reply","visibility":"local","item":{"id":"reply","type":"assistant_message","text":"Existing reply"}}]},"historyCursor":"one","hasMoreHistory":true}]}"""
                                                     )
                                                 "orchestration.dispatchCommand" -> {
+                                                    if (frame.obj("payload").string("type") == "runtime-request.respond") {
+                                                        response.complete(frame.obj("payload"))
+                                                        webSocket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":{"sequence":1}}}""")
+                                                        return
+                                                    }
                                                     archived =
                                                         frame.obj("payload").string("type") ==
                                                             "thread.archive"
@@ -744,6 +755,24 @@ class ProtocolTest {
             repository.selectThread("thread")
             val loaded = readySnapshot.await()
             assertEquals("Existing reply", loaded.timeline.single().text)
+            val approval = ThreadProjection(Json.parseToJsonElement(queuedProjection).jsonObject, 0)
+                .pendingRequests().single()
+            val reply = com.example.teethree.PendingReply("test", "other", approval, "accept")
+            assertFalse(repository.deliverReply(reply.copy(request = approval.copy(prompt = "Changed"))))
+            assertFalse(response.isCompleted)
+            val state = kotlinx.coroutines.flow.MutableStateFlow(
+                com.example.teethree.AppState(activeConnectionId = "test", pendingReplies = listOf(reply))
+            )
+            val saved = mutableListOf<com.example.teethree.AppState>()
+            com.example.teethree.DeliveryManager(state, repository) { saved += state.value }.flush()
+            assertTrue(response.isCompleted)
+            assertEquals("other", response.await().string("threadId"))
+            assertEquals(reply.commandId, response.await().string("commandId"))
+            assertEquals("accept", response.await().string("decision"))
+            assertEquals(listOf(reply), saved.first().pendingReplies)
+            assertTrue(saved.last().pendingReplies.isEmpty())
+            assertEquals("thread", repository.state.value.selectedThreadId)
+            assertEquals(loaded.timeline, repository.state.value.timeline)
             repository.loadOlder(throughEntryId = "older-message")
             val paged = repository.state.value
             assertEquals(loaded.historyRevision + 1, paged.historyRevision)

@@ -1,10 +1,12 @@
 package com.example.teethree.ui
 
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -51,7 +53,9 @@ class VoiceDockTest {
     @Test
     fun voiceLeadsAndTheKeyboardIsOneTapAway() {
         show()
-        compose.onNodeWithTag("voice-dock").assertIsDisplayed()
+        val dock = compose.onNodeWithTag("voice-dock").assertIsDisplayed()
+        val bounds = dock.getUnclippedBoundsInRoot()
+        assertTrue(bounds.bottom - bounds.top <= 164.dp)
         compose.onNodeWithText("Tap to talk  ·  hold for push-to-talk").assertIsDisplayed()
         compose.onNodeWithContentDescription("Type instead").performClick()
         compose.runOnIdle { assertFalse(voiceMode.value) }
@@ -67,6 +71,21 @@ class VoiceDockTest {
         compose.onNodeWithTag("voice-dock").assertIsDisplayed()
         compose.onNodeWithContentDescription("Type instead").performClick()
         compose.onNodeWithTag("chat-composer").assertIsDisplayed()
+    }
+
+    @Test
+    fun listeningKeepsTheTargetAndExitControlsVisible() {
+        compose.setContent {
+            T3Theme(AppTheme.Dark) {
+                Box(Modifier.width(340.dp)) {
+                    ListeningPanel(rememberVoiceInput(), VoiceTarget.Steering) {}
+                }
+            }
+        }
+        compose.onNodeWithText("· steering current run").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Send now").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Discard what you said").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Edit before sending").assertIsDisplayed()
     }
 
     @Test

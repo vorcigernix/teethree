@@ -98,7 +98,11 @@ class TabletopChatTest {
         }
         compose.onNodeWithTag("tabletop-chat").assertIsDisplayed()
         compose.onNodeWithText("Explored 2 files").assertIsDisplayed()
-        compose.onNodeWithText("Say “allow”, “always” or “no”").assertIsDisplayed()
+        compose.onNodeWithText("Say “allow” or “no”").assertIsDisplayed()
+        compose.onNodeWithText("Always").performClick()
+        compose.onNodeWithText("Confirm").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(emptyList<String>(), responses) }
+        compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithText("Allow once").performClick()
         compose.runOnIdle { assertEquals(listOf("accept"), responses) }
     }

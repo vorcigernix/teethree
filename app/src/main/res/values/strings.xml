@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">teethree</string>
+    <string name="shortcut_inbox">Inbox</string>
+    <string name="shortcut_new_task">New task</string>
 </resources>

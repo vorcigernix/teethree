@@ -63,7 +63,6 @@ import com.example.teethree.data.updateOfflineCache
 import com.example.teethree.ui.AppTheme
 import java.io.File
 import java.util.UUID
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -77,6 +76,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
@@ -124,15 +124,11 @@ data class AppState(
     val outbox: Map<String, List<ComposerDraft>> = emptyMap(),
     /** How many queued messages went out on the last reconnect. */
     val outboxSent: Int = 0,
-    /** Approvals and answers given while connecting, keyed by request id; sent once connected. */
-    val pendingReplies: Map<String, PendingReply> = emptyMap(),
-)
-
-/** A reply to an agent's request, held until the link is live. */
-data class PendingReply(
-    val threadId: String,
-    val decision: String? = null,
-    val answers: Map<String, List<String>>? = null,
+    val pendingReplies: List<PendingReply> = emptyList(),
+    val bookmarks: Set<String> = emptySet(),
+    val sendingReply: String? = null,
+    val sendingQueue: String? = null,
+    val failedQueues: Set<String> = emptySet(),
 )
 
 @OptIn(kotlinx.coroutines.FlowPreview::class)
@@ -166,9 +162,8 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
         )
     private val mutableState = MutableStateFlow(AppState())
     val state = mutableState.asStateFlow()
-    private val draftWrites = Channel<Map<String, ComposerDraft>>(Channel.CONFLATED)
-    private val outboxWrites = Channel<Map<String, List<ComposerDraft>>>(Channel.CONFLATED)
-    private val outboxLock = Mutex()
+    private val draftWrites = Channel<Unit>(Channel.CONFLATED)
+    private val delivery: DeliveryManager = DeliveryManager(mutableState, repository, ::persistDrafts)
     private val preferenceWrites = Channel<ClientPreferences>(Channel.CONFLATED)
     private val draftWriteLock = Mutex()
     private val connectionWriteLock = Mutex()
@@ -254,11 +249,14 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
             try {
                 val saved =
                     withContext(Dispatchers.IO) {
+                        val savedDelivery = store.delivery()
                         AppState(
                             connections = store.connections(),
                             activeConnectionId = store.activeConnectionId,
-                            drafts = store.drafts(),
-                            outbox = store.outbox(),
+                            drafts = savedDelivery.drafts,
+                            outbox = savedDelivery.outbox,
+                            pendingReplies = savedDelivery.replies,
+                            bookmarks = savedDelivery.bookmarks,
                             theme = store.theme,
                             preferences = store.clientPreferences(),
                             cacheBytes = store.offlineCacheBytes(),
@@ -314,25 +312,13 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
-            for (drafts in draftWrites) {
+            for (signal in draftWrites) {
                 try {
                     persistDrafts()
                 } catch (error: Exception) {
                     if (error is CancellationException) throw error
                     mutableState.update {
-                        it.copy(error = "Your draft could not be saved on this device.")
-                    }
-                }
-            }
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            for (outbox in outboxWrites) {
-                try {
-                    store.saveOutbox(outbox)
-                } catch (error: Exception) {
-                    if (error is CancellationException) throw error
-                    mutableState.update {
-                        it.copy(error = "Your queued messages could not be saved on this device.")
+                        it.copy(error = "Your drafts and queued messages could not be saved on this device.")
                     }
                 }
             }
@@ -340,13 +326,14 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
         viewModelScope.launch {
             repository.state
                 .map {
-                    it.connectionStatus == ConnectionStatus.Connected && it.shellReady
+                    if (it.connectionStatus == ConnectionStatus.Connected && it.shellReady)
+                        repository.connectionId to repository.connectionGeneration
+                    else null
                 }
                 .distinctUntilChanged()
-                .collect { live ->
-                    if (live) {
-                        flushReplies()
-                        flushOutbox()
+                .collectLatest { session ->
+                    if (session != null) {
+                        delivery.flush()
                     } else if (state.value.outboxSent > 0)
                         mutableState.update { it.copy(outboxSent = 0) }
                 }
@@ -505,14 +492,9 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
                             }
                         }
                         mutableState.update { current ->
-                            current.copy(
-                                drafts =
-                                    current.drafts.filterKeys { key ->
-                                        staleIds.none { key.startsWith("$it:") }
-                                    }
-                            )
+                            current.withoutDeliveryFor(staleIds)
                         }
-                        draftWrites.trySend(state.value.drafts)
+                        draftWrites.trySend(Unit)
                         if (staleIds.isNotEmpty()) publishUsage()
                     } catch (failure: Exception) {
                         if (failure is CancellationException) throw failure
@@ -528,7 +510,7 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
     }
 
     private suspend fun persistDrafts() = draftWriteLock.withLock {
-        withContext(Dispatchers.IO) { store.saveDrafts(state.value.drafts) }
+        withContext(Dispatchers.IO) { store.saveDelivery(state.value.delivery()) }
     }
 
     private suspend fun persistWorkspaceShell(
@@ -705,6 +687,14 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
 
     fun draftKey(threadId: String?) =
         "${state.value.activeConnectionId.orEmpty()}:${threadId ?: "new"}"
+
+    fun toggleBookmark(threadId: String) {
+        val key = draftKey(threadId)
+        mutableState.update {
+            it.copy(bookmarks = if (key in it.bookmarks) it.bookmarks - key else it.bookmarks + key)
+        }
+        draftWrites.trySend(Unit)
+    }
 
     fun updateDraft(threadId: String?, text: String) {
         val key = draftKey(threadId)
@@ -1068,7 +1058,7 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
                     else it.drafts + (key to draft)
             )
         }
-        draftWrites.trySend(state.value.drafts)
+        draftWrites.trySend(Unit)
     }
 
     fun attach(threadId: String?, uri: Uri) =
@@ -1209,7 +1199,7 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
             saved.filterNot { it.id == connection.id } + connection
         }
         store.activeConnectionId = connection.id
-        draftWrites.trySend(state.value.drafts)
+        draftWrites.trySend(Unit)
         connectRepository(connection)
         completeAction(AppAction.Pair)
     }
@@ -1527,9 +1517,9 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
         }
         savedState.remove<String>("selected-thread:${connection.id}")
         mutableState.update { current ->
-            current.copy(drafts = current.drafts.filterKeys { !it.startsWith("${connection.id}:") })
+            current.withoutDeliveryFor(setOf(connection.id))
         }
-        draftWrites.trySend(state.value.drafts)
+        draftWrites.trySend(Unit)
     }
 
     fun setTheme(theme: AppTheme) {
@@ -1603,15 +1593,8 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
             offlineCopies.remove(it)
             usageConfigs.remove(it)
         }
-        mutableState.update {
-            it.copy(
-                drafts =
-                    it.drafts.filterKeys { key ->
-                        removedIds.none { id -> key.startsWith("$id:") }
-                    }
-            )
-        }
-        draftWrites.trySend(state.value.drafts)
+        mutableState.update { it.withoutDeliveryFor(removedIds) }
+        draftWrites.trySend(Unit)
         publishUsage()
     }
 
@@ -1640,85 +1623,27 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
                 outboxSent = 0,
             )
         }
-        draftWrites.trySend(state.value.drafts)
-        outboxWrites.trySend(state.value.outbox)
+        draftWrites.trySend(Unit)
+        if (live()) retryDelivery()
     }
 
-    /** Takes the newest queued message back into the composer so it can be edited or dropped. */
-    fun unqueueMessage(threadId: String, index: Int) {
+    fun unqueueMessage(threadId: String, index: Int, edit: Boolean = true) {
         val key = draftKey(threadId)
-        val queue = state.value.outbox[key] ?: return
-        val message = queue.getOrNull(index) ?: return
-        if (message.pendingDispatch != null) return
-        val current = state.value.drafts[key]
-        mutableState.update {
-            it.copy(
-                outbox =
-                    (queue.filterIndexed { i, _ -> i != index }).let { rest ->
-                        if (rest.isEmpty()) it.outbox - key else it.outbox + (key to rest)
-                    },
-                drafts =
-                    it.drafts +
-                        (key to
-                            if (current == null || current.text.isBlank()) message
-                            else current.copy(text = message.text + "\n\n" + current.text)),
-            )
-        }
-        draftWrites.trySend(state.value.drafts)
-        outboxWrites.trySend(state.value.outbox)
+        val previous = state.value.outbox[key]
+        mutableState.update { it.takeQueued(key, index, edit) }
+        if (state.value.outbox[key] == previous) return
+        draftWrites.trySend(Unit)
+        if (index == 0 && live()) retryDelivery()
     }
 
-    private suspend fun flushOutbox() = outboxLock.withLock {
-        val owner = repository.connectionId ?: return@withLock
-        val generation = repository.connectionGeneration
-        var sent = 0
-        fun live() =
-            repository.connectionId == owner &&
-                repository.connectionGeneration == generation &&
-                repository.state.value.connectionStatus == ConnectionStatus.Connected
-        fun store(key: String, queue: List<ComposerDraft>) {
-            mutableState.update {
-                it.copy(outbox = if (queue.isEmpty()) it.outbox - key else it.outbox + (key to queue))
-            }
-            outboxWrites.trySend(state.value.outbox)
+    fun retryDelivery() = action(exclusive = false) { delivery.flush() }
+
+    fun cancelReply(reply: PendingReply) {
+        mutableState.update {
+            if (it.sendingReply == reply.commandId) it
+            else it.copy(pendingReplies = it.pendingReplies - reply)
         }
-        for (key in state.value.outbox.keys.filter { it.startsWith("$owner:") }) {
-            val threadId = key.removePrefix("$owner:")
-            while (live()) {
-                val queue = state.value.outbox[key].orEmpty()
-                val next = queue.firstOrNull() ?: break
-                try {
-                    val prepared =
-                        prepareDraftDispatch(
-                            next,
-                            owner,
-                            threadId,
-                            repository.state.value.threads.find { it.id == threadId }?.activeRunId,
-                            state.value.preferences.followUpBehavior,
-                        )
-                    val pending = checkNotNull(prepared.pendingDispatch)
-                    store(key, listOf(prepared) + queue.drop(1))
-                    repository.sendMessage(
-                        threadId,
-                        prepared.text,
-                        prepared.attachments.map { it.wire() },
-                        state.value.preferences.followUpBehavior,
-                        context = pending.context,
-                        pendingDispatch = pending,
-                    )
-                    store(key, state.value.outbox[key].orEmpty().drop(1))
-                    sent += 1
-                } catch (error: Exception) {
-                    if (error is CancellationException) throw error
-                    // Left in place; the next reconnect tries again with the same dispatch id.
-                    mutableState.update {
-                        it.copy(error = error.message ?: "A queued message could not be sent.")
-                    }
-                    return@withLock
-                }
-            }
-        }
-        if (sent > 0) mutableState.update { it.copy(outboxSent = sent) }
+        draftWrites.trySend(Unit)
     }
 
     fun sendMessage(threadId: String) = action {
@@ -1755,7 +1680,7 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
         val remaining = state.value.drafts[key]
         if (remaining == prepared) {
             mutableState.update { it.copy(drafts = it.drafts - key) }
-            draftWrites.trySend(state.value.drafts)
+            draftWrites.trySend(Unit)
         } else if (remaining?.pendingDispatch == pending)
             saveDraft(key, remaining.copy(pendingDispatch = null))
     }
@@ -1796,7 +1721,7 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
                 mutableState.update {
                     if (it.drafts[key] == draft) it.copy(drafts = it.drafts - key) else it
                 }
-                draftWrites.trySend(state.value.drafts)
+                draftWrites.trySend(Unit)
                 if (state.value.activeConnectionId == connectionId) {
                     selectThread(failure.threadId)
                     completeAction(AppAction.LaunchConversation)
@@ -1807,55 +1732,43 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
         mutableState.update {
             if (it.drafts[key] == draft) it.copy(drafts = it.drafts - key) else it
         }
-        draftWrites.trySend(state.value.drafts)
+        draftWrites.trySend(Unit)
         completeAction(AppAction.LaunchConversation)
     }
 
     fun stopThread(threadId: String) = action(exclusive = false) { repository.stopThread(threadId) }
 
     fun respond(threadId: String, requestId: String, decision: String) =
-        reply(requestId, PendingReply(threadId, decision = decision))
+        reply(threadId, requestId, decision = decision)
 
     fun answer(threadId: String, requestId: String, answers: Map<String, List<String>>) =
-        reply(requestId, PendingReply(threadId, answers = answers))
+        reply(threadId, requestId, answers = answers)
 
-    private fun live() =
-        repository.state.value.let {
-            it.connectionStatus == ConnectionStatus.Connected && it.shellReady
-        }
-
-    /** Sends a reply now, or holds it until connected so nothing waits on the link. */
-    private fun reply(requestId: String, reply: PendingReply) {
-        if (!live()) {
-            mutableState.update { it.copy(pendingReplies = it.pendingReplies + (requestId to reply)) }
-            return
-        }
-        action { send(requestId, reply) }
+    private fun live() = repository.state.value.let {
+        it.connectionStatus == ConnectionStatus.Connected && it.shellReady
     }
 
-    private suspend fun send(requestId: String, reply: PendingReply) {
-        if (reply.answers != null)
-            repository.answerQuestions(reply.threadId, requestId, reply.answers)
-        else repository.respondToRequest(reply.threadId, requestId, checkNotNull(reply.decision))
-    }
-
-    private suspend fun flushReplies() {
-        if (state.value.pendingReplies.isEmpty()) return
-        // Let the live thread replace the saved copy first, so a stale request is not answered.
-        withTimeoutOrNull(10_000) { repository.state.first { !it.threadLoading } }
-        for ((requestId, reply) in state.value.pendingReplies) {
-            if (!live()) return
-            mutableState.update { it.copy(pendingReplies = it.pendingReplies - requestId) }
-            // The request may have been settled on the desktop meanwhile; that is not an error.
-            if (repository.state.value.pendingRequests.none { it.id == requestId }) continue
-            try {
-                send(requestId, reply)
-            } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                mutableState.update {
-                    it.copy(error = error.message ?: "Your reply could not be sent.")
-                }
-            }
+    private fun reply(
+        threadId: String,
+        requestId: String,
+        decision: String? = null,
+        answers: Map<String, List<String>>? = null,
+    ) {
+        val owner = state.value.activeConnectionId ?: return
+        val current = repository.state.value
+        if (current.selectedThreadId != threadId || repository.connectionId != owner) return
+        val request = current.pendingRequests.firstOrNull { it.id == requestId && it.canRespond } ?: return
+        if (state.value.pendingReplies.any {
+            it.connectionId == owner && it.threadId == threadId && it.request.id == requestId
+        }) return
+        if (!live() || current.threadLoading) {
+            val reply = PendingReply(owner, threadId, request, decision, answers)
+            mutableState.update { it.copy(pendingReplies = it.pendingReplies + reply) }
+            draftWrites.trySend(Unit)
+            if (live()) retryDelivery()
+        } else action {
+            if (answers != null) repository.answerQuestions(threadId, requestId, answers)
+            else repository.respondToRequest(threadId, requestId, checkNotNull(decision))
         }
     }
 
@@ -1905,7 +1818,6 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
         awareness.close()
         repository.disconnect()
         draftWrites.close()
-        outboxWrites.close()
         preferenceWrites.close()
         shareDraftWrites.close()
     }

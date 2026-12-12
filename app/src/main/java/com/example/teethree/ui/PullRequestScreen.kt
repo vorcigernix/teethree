@@ -56,6 +56,7 @@ fun PullRequestScreen(
     var fileQuery by rememberSaveable(key) { mutableStateOf("") }
     var hideViewed by rememberSaveable(key) { mutableStateOf(false) }
     var hideTests by rememberSaveable(key) { mutableStateOf(false) }
+    var collapsed by remember(key, patchHeadSha) { mutableStateOf(emptySet<String>()) }
     var viewed by remember(key) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var stack by remember(key) { mutableStateOf<JsonObject?>(null) }
     var dialog by remember(key) { mutableStateOf<String?>(null) }
@@ -600,11 +601,18 @@ fun PullRequestScreen(
                         visibleFiles.forEach { file ->
                             item(key = "file:${file.path}") {
                                 Row(Modifier.fillMaxWidth()) {
+                                    val counts = remember(file) {
+                                        "+${file.lines.count { it.kind == "added" }} −${file.lines.count { it.kind == "deleted" }}"
+                                    }
                                     Text(
-                                        file.path,
+                                        "${file.path}  $counts",
                                         Modifier.weight(1f),
                                         style = MaterialTheme.typography.titleMedium,
                                     )
+                                    TextButton(onClick = {
+                                        collapsed = if (file.path in collapsed) collapsed - file.path
+                                            else collapsed + file.path
+                                    }) { Text(if (file.path in collapsed) "Expand" else "Collapse") }
                                     if (permissions.viewedFiles)
                                         Checkbox(
                                             checked = viewed[file.path] == true,
@@ -634,7 +642,7 @@ fun PullRequestScreen(
                                         )
                                 }
                             }
-                            items(file.lines.indices.toList(), key = { "${file.path}:$it" }) { index
+                            if (file.path !in collapsed) items(file.lines.indices.toList(), key = { "${file.path}:$it" }) { index
                                 ->
                                 val line = file.lines[index]
                                 val color =

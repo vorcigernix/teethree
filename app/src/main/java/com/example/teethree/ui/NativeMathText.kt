@@ -284,7 +284,7 @@ internal fun NativeMathText(
             view.setTextSize(TypedValue.COMPLEX_UNIT_PX, pixels)
             view.typeface =
                 Typeface.create(
-                    ResourcesCompat.getFont(context, R.font.roboto_flex),
+                    ResourcesCompat.getFont(context, R.font.google_sans_flex),
                     (fontWeight ?: style.fontWeight ?: FontWeight.Normal).weight,
                     style.fontStyle == FontStyle.Italic,
                 )

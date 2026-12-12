@@ -10,10 +10,12 @@ the same T3 Code environment on your desktop or server, so you can follow your c
 agents, answer them, and start new tasks from your phone, mostly by talking to it.
 
 <p align="center">
-  <img src="docs/screenshots/chats.png" width="250" alt="Chats list with the voice dock">
-  <img src="docs/screenshots/listening.png" width="250" alt="Steering a running agent by voice">
-  <img src="docs/screenshots/hands-free-approval.png" width="250" alt="Approving an agent's change hands-free">
+  <img src="docs/screenshots/agent-chats.png" width="250" alt="Chats with a live activity summary and the voice dock">
+  <img src="docs/screenshots/agent-approval-dark.png" width="250" alt="Reviewing a request with the compact voice dock in dark mode">
+  <img src="docs/screenshots/agent-keyboard.png" width="250" alt="Keyboard composer and request controls in dark mode">
 </p>
+
+These phone screenshots show the Android app running with demo conversations on an emulator.
 
 ## What it does
 
@@ -39,6 +41,36 @@ agents, answer them, and start new tasks from your phone, mostly by talking to i
 - **Several environments.** Pair with multiple T3 Code environments, directly over the
   local network or through T3 Connect.
 
+## Supervising agents
+
+Open **Inbox** in Chats to see requests across environments. **Review in order** opens
+the first chat and advances when its pending requests clear. **Skip** leaves the request
+unanswered. **End review** keeps the current chat open. **Catch up** groups waiting and
+running chats with runs that finished after you last viewed their conversations. The
+completion group requires both timestamps from the desktop.
+
+Swipe a finished chat to settle it, or use the chat list menu to settle completed,
+unpinned chats in the active environment. Search covers both Current and Settled.
+Use **Bookmark chat** in the conversation menu to keep a local shortcut. Long-press
+the launcher icon for **Inbox** and **New task**. The New task menu includes prompts
+for reviewing changes, investigating a failure and planning a feature.
+
+In Chats or a conversation, try saying “Open inbox”, “Catch me up”, “Next request”,
+“Start a new task” or “Switch to the backend project”. Use a unique project label.
+Inside a conversation, “Read the latest response” starts playback. Use **Edit text**
+during capture to dictate a command as ordinary text.
+
+For approvals, say “allow once” or “no” when offered. Session and persistent permissions
+require an on-screen confirmation. The phone saves queued replies with their original
+environment and conversation. On reconnect it checks the live request before sending.
+Changed or expired requests are skipped. You can cancel a waiting reply or retry a
+failed delivery in the conversation. Tap a queued message to edit it with its attachments
+and context intact. Send or clear any current draft first.
+
+**Compact chat list and voice dock** in appearance settings reduces spacing. The dock
+also shrinks while browsing or reviewing a request. In pull request changes, use the
+per-file addition and deletion counts and collapse files as you finish reviewing them.
+
 ## On foldables
 
 <p align="center">
@@ -46,7 +78,7 @@ agents, answer them, and start new tasks from your phone, mostly by talking to i
   <img src="docs/screenshots/foldable-unfolded.png" width="400" alt="Chat list and conversation side by side on an unfolded phone">
 </p>
 
-Screens are renders from the app's design file, with demo content.
+The foldable illustrations above are design renders with demo content.
 
 ## Requirements
 

@@ -37,7 +37,7 @@ internal class VoiceConversation(
 
 /**
  * Hands-free behaviour: new replies are read aloud, and the mic opens once per turn when the agent
- * is waiting on you. Short "allow" / "always" / "no" answers settle the pending approval.
+ * is waiting on you. Short "allow" / "no" answers settle the pending approval.
  */
 @Composable
 internal fun rememberVoiceConversation(
@@ -70,16 +70,40 @@ internal fun rememberVoiceConversation(
             it.canRespond && it.questions.isEmpty() && it.options.isNotEmpty()
         }
     val latestAssistant = timeline.lastOrNull { it.type == "assistant" }
-    val latestRequests = rememberUpdatedState(pendingRequests)
+    val supervise = rememberUpdatedState(LocalSupervision.current)
+    val openProject = rememberUpdatedState(LocalProjectCommand.current)
+    val latestAssistantReply = rememberUpdatedState(latestAssistant)
+    val latestApproval = rememberUpdatedState(approval)
+    val latestThread = rememberUpdatedState(thread.id)
     val latestDraft = rememberUpdatedState(draft)
     val latestRespond = rememberUpdatedState(onRespond)
     val latestSend = rememberUpdatedState(onSend)
     val latestDraftChange = rememberUpdatedState(onDraftChange)
     val latestCanAnswer = rememberUpdatedState(canAnswer)
     val latestOfflineHost = rememberUpdatedState(offlineHost)
-    val handle: (String, VoiceFinish) -> Unit = { text, finish ->
-        val request =
-            latestRequests.value.firstOrNull { it.canRespond && it.questions.isEmpty() }
+    val handle: (String, VoiceFinish) -> Unit = capture@{ text, finish ->
+        if (latestThread.value != thread.id) return@capture
+        if (approval != latestApproval.value && finish == VoiceFinish.Send) {
+            voice.error = "The request changed. Please speak again."
+            return@capture
+        }
+        if (finish == VoiceFinish.Send) spokenProject(text)?.let {
+            openProject.value(it)
+            return@capture
+        }
+        if (finish == VoiceFinish.Send) supervisionCommand(text)?.let { command ->
+            if (command == SupervisionCommand.Read) {
+                val reply = latestAssistantReply.value
+                val spoken = reply?.let { speechText(it.text) }.orEmpty()
+                if (reply == null || spoken.isBlank()) voice.error = "No response to read yet."
+                else {
+                    if (speaker == null) speaker = Speaker(context)
+                    speaker?.speak(reply.id, spoken) {}
+                }
+            } else supervise.value(command)
+            return@capture
+        }
+        val request = approval
         val decision =
             request
                 ?.takeIf { finish == VoiceFinish.Send }
@@ -95,6 +119,8 @@ internal fun rememberVoiceConversation(
         // "Allow" must never turn into a queued chat message.
         else if (request != null && decision != null && away != null)
             voice.error = "Approvals unlock when $away is back"
+        else if (request != null && finish == VoiceFinish.Send && ambiguousApproval(text))
+            voice.error = "Please say “allow once” or “no”, or choose an option on screen."
         else if (text.isNotBlank() && !isDiscardPhrase(text)) {
             val current = latestDraft.value
             val next =

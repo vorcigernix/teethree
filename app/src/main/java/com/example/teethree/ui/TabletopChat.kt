@@ -318,13 +318,14 @@ private fun TabletopApproval(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    var confirmation by remember { mutableStateOf<ApprovalOption?>(null) }
+    var confirmation by remember(request) { mutableStateOf<ApprovalOption?>(null) }
     val choose: (ApprovalOption) -> Unit = {
-        if (it.warning != null) confirmation = it else onRespond(request.id, it.decision)
+        confirmation = it.confirmationOrNull()
+        if (confirmation == null) onRespond(request.id, it.decision)
     }
     val primary = request.options.firstOrNull { it.decision == "accept" }
     val others =
-        request.options.filter { it != primary }.sortedByDescending { approvalKeyword(it.decision) == "always" }
+        request.options.filter { it != primary }.sortedByDescending { it.decision == "acceptForSession" }
     val spoken =
         request.options.sortedByDescending { it.decision == "accept" }.mapNotNull {
             approvalKeyword(it.decision)?.takeIf { _ -> it.warning == null }

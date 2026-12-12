@@ -13,7 +13,12 @@ class VoiceCommandsTest {
     fun shortAnswersPickTheOfferedDecision() {
         assertEquals("accept", approvalDecision("Allow", offered))
         assertEquals("accept", approvalDecision("yes please", offered))
-        assertEquals("acceptForSession", approvalDecision("Always allow.", offered))
+        assertNull(approvalDecision("Always allow.", offered))
+        for (phrase in listOf("don't always allow", "not always", "no, always decline", "yes but wait", "allow no")) {
+            assertNull(phrase, approvalDecision(phrase, offered))
+            assertTrue(phrase, ambiguousApproval(phrase))
+        }
+        assertEquals("accept", approvalDecision("Allow once!", offered))
         assertEquals("decline", approvalDecision("No.", offered))
         assertEquals("decline", approvalDecision("decline it", offered))
     }
@@ -24,6 +29,19 @@ class VoiceCommandsTest {
         assertNull(approvalDecision("what does the second file change", offered))
         assertNull(approvalDecision("always", listOf("accept", "decline")))
         assertNull(approvalDecision("stop", offered))
+    }
+
+    @Test
+    fun navigationCommandsRequireTheWholePhrase() {
+        assertEquals(SupervisionCommand.Inbox, supervisionCommand("What needs my attention?"))
+        assertEquals(SupervisionCommand.Next, supervisionCommand("Next request"))
+        assertEquals(SupervisionCommand.CatchUp, supervisionCommand("Catch me up"))
+        assertNull(supervisionCommand("Open inbox and add a button"))
+        assertEquals("backend", spokenProject("Switch to the backend project."))
+        assertNull(spokenProject("Switch to the backend project and run tests"))
+        assertEquals(AppRoute.Settings, AppRoute.Notifications.parent)
+        assertEquals(AppRoute.Project, AppRoute.ProjectOnboarding.parent)
+        assertEquals(AppRoute.Environment, AppRoute.AdvancedSettings.parent)
     }
 
     @Test

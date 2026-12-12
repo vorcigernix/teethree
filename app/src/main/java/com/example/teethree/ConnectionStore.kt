@@ -4,7 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import com.example.teethree.data.ComposerDraft
+import androidx.core.content.edit
 import com.example.teethree.data.SavedConnection
 import com.example.teethree.ui.AppTheme
 import java.security.KeyStore
@@ -79,18 +79,21 @@ class ConnectionStore(context: Context) {
     fun saveConnections(connections: List<SavedConnection>) =
         write("connections", json.encodeToString(connections))
 
-    fun drafts(): Map<String, ComposerDraft> =
-        read("drafts")?.let { json.decodeFromString(it) } ?: emptyMap()
+    internal fun delivery(): DeliverySnapshot =
+        read("delivery")?.let { json.decodeFromString<DeliverySnapshot>(it) }
+            ?: DeliverySnapshot(
+                drafts = read("drafts")?.let { json.decodeFromString(it) } ?: emptyMap(),
+                outbox = read("outbox")?.let { json.decodeFromString(it) } ?: emptyMap(),
+            )
 
-    fun saveDrafts(drafts: Map<String, ComposerDraft>) =
-        write("drafts", json.encodeToString(drafts))
-
-    /** Messages written while the environment was unreachable, keyed like drafts. */
-    fun outbox(): Map<String, List<ComposerDraft>> =
-        read("outbox")?.let { json.decodeFromString(it) } ?: emptyMap()
-
-    fun saveOutbox(outbox: Map<String, List<ComposerDraft>>) =
-        write("outbox", json.encodeToString(outbox))
+    internal fun saveDelivery(snapshot: DeliverySnapshot) {
+        write("delivery", json.encodeToString(snapshot))
+        if (preferences.contains("drafts") || preferences.contains("outbox"))
+            preferences.edit {
+                remove("drafts")
+                remove("outbox")
+            }
+    }
 
     internal fun writeIf(name: String, value: String, isCurrent: () -> Boolean): Boolean =
         synchronized(keyLock) {

@@ -10,6 +10,7 @@ data class ClientAppearancePreferences(
     val terminalFontSize: Float? = null,
     val codeWordBreak: Boolean = false,
     val mathRenderingEnabled: Boolean = false,
+    val compactChats: Boolean = false,
 )
 
 data class ResolvedClientAppearance(
@@ -18,6 +19,7 @@ data class ResolvedClientAppearance(
     val terminalFontSize: Float,
     val codeWordBreak: Boolean,
     val mathRenderingEnabled: Boolean,
+    val compactChats: Boolean = false,
 )
 
 fun normalizeClientAppearance(value: ClientAppearancePreferences): ClientAppearancePreferences =
@@ -36,5 +38,6 @@ fun resolveClientAppearance(value: ClientAppearancePreferences): ResolvedClientA
         normalized.terminalFontSize ?: (((10.5f * scale * 2).roundToInt()) / 2f).coerceIn(6f, 14f),
         normalized.codeWordBreak,
         normalized.mathRenderingEnabled,
+        normalized.compactChats,
     )
 }

@@ -926,66 +926,93 @@ class T3Repository(
     }
 
     suspend fun respondToRequest(threadId: String, requestId: String, decision: String) =
-        operation {
-            require(
-                decision in setOf("accept", "acceptForSession", "acceptAlways", "decline", "cancel")
-            ) {
-                "Invalid approval decision."
-            }
-            val request = state.value.pendingRequests.firstOrNull { it.id == requestId }
-            require(
-                request != null && request.canRespond && state.value.selectedThreadId == threadId
-            ) {
-                "This request can no longer be answered."
-            }
-            require(request.options.any { it.decision == decision }) {
-                "This decision is unavailable for this request."
-            }
-            dispatch(
-                buildJsonObject {
-                    put("type", "runtime-request.respond")
-                    put("commandId", newId())
-                    put("threadId", threadId)
-                    put("requestId", requestId)
-                    put("decision", decision)
-                }
-            )
-            Unit
-        }
+        respond(threadId, requestId, decision, null)
 
     suspend fun answerQuestions(
         threadId: String,
         requestId: String,
         answers: Map<String, List<String>>,
+    ) = respond(threadId, requestId, null, answers)
+
+    private suspend fun respond(
+        threadId: String,
+        requestId: String,
+        decision: String?,
+        answers: Map<String, List<String>>?,
     ) = operation {
-        val request = state.value.pendingRequests.firstOrNull { it.id == requestId }
-        require(request != null && request.canRespond && state.value.selectedThreadId == threadId) {
-            "This question can no longer be answered."
+        val detail = synchronized(threadLock) {
+            require(state.value.selectedThreadId == threadId && !state.value.threadLoading) {
+                "Wait for the conversation to finish syncing."
+            }
+            checkNotNull(projection)
         }
-        val encodedAnswers =
-            synchronized(threadLock) {
-                answers.mapValues { (questionId, values) ->
-                    projection?.answerValues(requestId, questionId, values) ?: values
-                }
-            }
-        dispatch(
-            buildJsonObject {
-                put("type", "runtime-request.respond")
-                put("commandId", newId())
-                put("threadId", threadId)
-                put("requestId", requestId)
-                put(
-                    "answers",
-                    buildJsonObject {
-                        for ((questionId, values) in encodedAnswers) put(
-                            questionId,
-                            JsonArray(values.map(::JsonPrimitive)),
-                        )
-                    },
-                )
-            }
-        )
+        val command = synchronized(threadLock) {
+            val request = detail.pendingRequests().firstOrNull { it.id == requestId }
+            require(request != null) { "This request is no longer pending." }
+            responseCommand(detail, threadId, request, decision, answers, newId())
+        }
+        dispatch(command)
         Unit
+    }
+
+    /** Fetch a bounded snapshot without changing the open conversation or its subscription. */
+    internal suspend fun deliverReply(reply: com.example.teethree.PendingReply): Boolean {
+        require(connectionId == reply.connectionId)
+        val session = requireOperate()
+        val snapshot = kotlinx.coroutines.CompletableDeferred<JsonObject>()
+        val subscription = session.subscribe(
+            "orchestration.subscribeThread",
+            buildJsonObject {
+                put("threadId", reply.threadId)
+                put("acceptBoundedSnapshot", true)
+            },
+            onError = { snapshot.completeExceptionally(it) },
+        ) { if (it.string("kind") == "snapshot") snapshot.complete(it) }
+        val event = try {
+            kotlinx.coroutines.withTimeoutOrNull(10_000) { snapshot.await() }
+                ?: error("The conversation did not finish syncing.")
+        } finally {
+            session.unsubscribe(subscription)
+        }
+        val detail = ThreadProjection(
+            event.obj("projection"), event.long("snapshotSequence"),
+            event.nullableString("latestLocalTurnOrdinal")?.toLongOrNull(),
+            event.containsKey("historyCursor"),
+        )
+        val current = detail.pendingRequests().firstOrNull { it.id == reply.request.id }
+        if (current != reply.request) return false
+        check(connectionId == reply.connectionId && requireOperate() === session)
+        session.call("orchestration.dispatchCommand", responseCommand(
+            detail, reply.threadId, current, reply.decision, reply.answers, reply.commandId,
+        ))
+        return true
+    }
+
+    private fun responseCommand(
+        detail: ThreadProjection,
+        threadId: String,
+        request: RuntimeRequest,
+        decision: String?,
+        answers: Map<String, List<String>>?,
+        commandId: String,
+    ): JsonObject = buildJsonObject {
+        require(request.canRespond)
+        put("type", "runtime-request.respond")
+        put("commandId", commandId)
+        put("threadId", threadId)
+        put("requestId", request.id)
+        if (decision != null) {
+            require(decision in setOf("accept", "acceptForSession", "acceptAlways", "decline", "cancel"))
+            require(request.options.any { it.decision == decision })
+            put("decision", decision)
+        } else {
+            require(request.questions.isNotEmpty())
+            put("answers", buildJsonObject {
+                for ((id, values) in checkNotNull(answers)) {
+                    put(id, JsonArray(detail.answerValues(request.id, id, values).map(::JsonPrimitive)))
+                }
+            })
+        }
     }
 
     suspend fun setArchived(threadId: String, archived: Boolean) = operation {
@@ -1719,6 +1746,7 @@ internal fun parseThread(value: JsonObject, archived: Boolean): T3Thread {
         value["limitRecovery"] as? JsonObject,
         pendingRequest != null,
         value.long("pendingGuestMessageCount").toInt(),
+        pendingRequest?.nullableString("kind"),
     )
 }
 

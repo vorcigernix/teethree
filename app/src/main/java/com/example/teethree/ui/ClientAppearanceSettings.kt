@@ -70,6 +70,9 @@ fun ClientAppearanceSettings(
             ) {
                 onAppearanceChange(value.copy(terminalFontSize = (it * 2).roundToInt() / 2f))
             }
+        AppearanceToggle("Compact chat list and voice dock", value.compactChats) {
+            onAppearanceChange(value.copy(compactChats = it))
+        }
         AppearanceToggle("Render math", value.mathRenderingEnabled) {
             onAppearanceChange(value.copy(mathRenderingEnabled = it))
         }

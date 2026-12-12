@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="inbox" android:shortcutShortLabel="@string/shortcut_inbox">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="com.t3tools.t3code.dev"
+            android:targetClass="com.example.teethree.MainActivity"
+            android:data="teethree://inbox" />
+    </shortcut>
+    <shortcut android:shortcutId="new_task" android:shortcutShortLabel="@string/shortcut_new_task">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="com.t3tools.t3code.dev"
+            android:targetClass="com.example.teethree.MainActivity"
+            android:data="teethree://new-task" />
+    </shortcut>
+</shortcuts>

@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudQueue
@@ -61,6 +62,9 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +74,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.example.teethree.ui.adaptive.AdaptiveAlertDialog as AlertDialog
+import com.example.teethree.data.activityLabel
+import com.example.teethree.data.completedSinceVisit
+import com.example.teethree.data.failed
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
@@ -88,6 +98,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.teethree.data.T3Project
 import com.example.teethree.data.T3Thread
+import com.example.teethree.data.isWorking
 import com.example.teethree.data.WorkspaceEnvironmentPhase
 import com.example.teethree.data.WorkspaceEnvironmentShell
 import com.example.teethree.data.WorkspaceProjectRef
@@ -105,6 +116,8 @@ import kotlinx.coroutines.delay
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+
+private enum class ChatFilter { All, Inbox, CatchUp, Bookmarks }
 
 private data class EnvironmentThreadItem(
     val ref: WorkspaceThreadRef,
@@ -131,6 +144,12 @@ fun WorkspaceScreen(
     onConnect: () -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    onReviewRequests: ((List<WorkspaceThreadRef>) -> Unit)? = null,
+    openProjectGroup: String? = null,
+    openInbox: Boolean = false,
+    openCatchUp: Boolean = false,
+    onCommandHandled: () -> Unit = {},
+    bookmarks: Set<String> = emptySet(),
     canCreateThread: Boolean = true,
     onAddProject: () -> Unit = {},
     onTools: () -> Unit = {},
@@ -153,8 +172,31 @@ fun WorkspaceScreen(
     var searchVisible by rememberSaveable { mutableStateOf(false) }
     var projectGroupKey by rememberSaveable { mutableStateOf<String?>(null) }
     var showSnoozed by rememberSaveable { mutableStateOf(false) }
-    // Two lists: what is still live, and what has been settled (done, out of the way).
+    var filter by rememberSaveable { mutableStateOf(ChatFilter.All) }
+    val inbox = filter == ChatFilter.Inbox
+    val catchUp = filter == ChatFilter.CatchUp
+    val savedOnly = filter == ChatFilter.Bookmarks
+    fun chooseFilter(next: ChatFilter) {
+        filter = if (next == filter) ChatFilter.All else next
+        projectGroupKey = null
+    }
     var settledTab by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(openInbox, openCatchUp, openProjectGroup) {
+        if (openInbox || openCatchUp || openProjectGroup != null) {
+            filter = when {
+                openInbox -> ChatFilter.Inbox
+                openCatchUp -> ChatFilter.CatchUp
+                else -> ChatFilter.All
+            }
+            settledTab = false
+            showSnoozed = false
+            query = ""
+            projectGroupKey = openProjectGroup
+            onCommandHandled()
+        }
+    }
+    var confirmSettle by remember { mutableStateOf(false) }
+    val list = rememberLazyListState()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     // A swipe moves the row at once; the server's answer then replaces the guess.
@@ -302,12 +344,29 @@ fun WorkspaceScreen(
             (settleGuesses[settleKey(ref)] ?: thread.settled)
     val current = visibleThreads.filterNot { it.isSettled() }
     val settled = visibleThreads.filter { it.isSettled() }
+    val waitingRows = current.filter { it.thread.needsAttention }
+    val completed = current.filter {
+        it.thread.status == "completed" && !it.thread.isWorking() && !it.thread.needsAttention &&
+            !it.thread.pinned && canSettle(it.ref)
+    }
+    val finished = current.filter { !it.thread.needsAttention && it.thread.completedSinceVisit() }
+    val running = current.filter { !it.thread.needsAttention && it.thread.isWorking() }
+    val searching = query.isNotBlank()
     val sections =
-        if (settledTab) listOf("" to settled)
+        if (showArchived) listOf("" to visibleThreads)
+        else if (searching) listOf("Current" to current, "Settled" to settled)
+        else if (savedOnly) listOf("Bookmarks" to visibleThreads.filter { settleKey(it.ref) in bookmarks })
+        else if (inbox) listOf("Needs you" to waitingRows)
+        else if (catchUp) listOf(
+            "Needs you" to waitingRows,
+            "Finished since last viewed" to finished,
+            "Running" to running,
+        )
+        else if (settledTab) listOf("" to settled)
         else
             listOf(
                 "Needs you" to current.filter { it.thread.needsAttention },
-                "Running" to current.filter { !it.thread.needsAttention && it.thread.isWorking() },
+                "Running" to running,
                 "Earlier" to current.filter { !it.thread.needsAttention && !it.thread.isWorking() },
             )
     fun setSettled(row: EnvironmentThreadItem, target: Boolean) {
@@ -335,22 +394,40 @@ fun WorkspaceScreen(
             }
         }
     }
+    if (confirmSettle) AlertDialog(
+        onDismissRequest = { confirmSettle = false },
+        title = { Text("Settle ${completed.size} completed chats?") },
+        text = { Text("Only unpinned completed chats in this view will move to Settled.") },
+        confirmButton = { TextButton(onClick = {
+            confirmSettle = false
+            completed.forEach { onSetSettled(it.ref, it.thread, true) }
+        }) { Text("Settle") } },
+        dismissButton = { TextButton(onClick = { confirmSettle = false }) { Text("Cancel") } },
+    )
+    val listKey = listOf(query, settledTab, projectGroupKey, filter, showArchived, showSnoozed)
+    var previousList by remember { mutableStateOf(listKey) }
+    LaunchedEffect(listKey) {
+        if (listKey != previousList) list.scrollToItem(0)
+        previousList = listKey
+    }
     Scaffold(
         modifier = modifier,
         topBar = {
             Surface {
                 Column(Modifier.statusBarsPadding()) {
                     Row(
-                        Modifier.fillMaxWidth().height(56.dp),
+                        Modifier.fillMaxWidth().height(68.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (onOpenNavigation != null)
                             IconButton(onClick = onOpenNavigation) {
                                 Icon(Icons.Outlined.Menu, "Open navigation")
                             }
+                        Box(Modifier.padding(start = if (onOpenNavigation == null) 18.dp else 0.dp, end = 10.dp)) {
+                            AgentMark(30.dp)
+                        }
                         Column(
                             Modifier.weight(1f)
-                                .padding(start = if (onOpenNavigation == null) 20.dp else 0.dp)
                         ) {
                             Text(
                                 when {
@@ -358,12 +435,14 @@ fun WorkspaceScreen(
                                     showSnoozed -> "Snoozed"
                                     else -> "Chats"
                                 },
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.headlineSmall,
                             )
                             // "Connecting to devbox…" sits where the subtitle goes, then gives way.
                             ConnectionStatusLine {
                                 Text(
-                                    if (visibleThreads.size == 1) "1 conversation"
+                                    if (catchUp && !showArchived && !searching)
+                                        "${waitingRows.size} waiting · ${finished.size} finished · ${running.size} running"
+                                    else if (visibleThreads.size == 1) "1 conversation"
                                     else "${visibleThreads.size} conversations",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -405,6 +484,11 @@ fun WorkspaceScreen(
                                         else onNewThread()
                                     },
                                 )
+                                if (!showArchived && !settledTab && filter == ChatFilter.All && !searching && completed.isNotEmpty())
+                                    DropdownMenuItem(
+                                        text = { Text("Settle completed (${completed.size})") },
+                                        onClick = { menuOpen = false; confirmSettle = true },
+                                    )
                                 DropdownMenuItem(
                                     text = { Text("Add project") },
                                     enabled = isConnected && canCreateThread,
@@ -435,6 +519,7 @@ fun WorkspaceScreen(
                                         },
                                         onClick = {
                                             menuOpen = false
+                                            filter = ChatFilter.All
                                             showSnoozed = !showSnoozed
                                         },
                                     )
@@ -487,21 +572,56 @@ fun WorkspaceScreen(
                             },
                             shape = RoundedCornerShape(18.dp),
                         )
+                    val chipColors = FilterChipDefaults.filterChipColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        selectedContainerColor = MaterialTheme.colorScheme.onSurface,
+                        selectedLabelColor = MaterialTheme.colorScheme.surface,
+                    )
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         item {
                             FilterChip(
-                                selected = selectedProject == null,
-                                onClick = { projectGroupKey = null },
+                                shape = CircleShape, colors = chipColors, border = null,
+                                selected = selectedProject == null && filter == ChatFilter.All,
+                                onClick = { chooseFilter(ChatFilter.All) },
                                 label = { Text("All") },
                             )
                         }
+                        if (!showArchived && !searching && !showSnoozed) {
+                            item {
+                                FilterChip(
+                                    shape = CircleShape, colors = chipColors, border = null,
+                                    selected = inbox,
+                                    onClick = { chooseFilter(ChatFilter.Inbox) },
+                                    label = { Text(if (inbox) "Inbox · ${waitingRows.size}" else "Inbox") },
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    shape = CircleShape, colors = chipColors, border = null,
+                                    selected = catchUp,
+                                    onClick = { chooseFilter(ChatFilter.CatchUp) },
+                                    label = { Text("Catch up") },
+                                )
+                            }
+                            if (bookmarks.isNotEmpty() || savedOnly) item {
+                                FilterChip(
+                                    shape = CircleShape, colors = chipColors, border = null,
+                                    selected = savedOnly,
+                                    onClick = { chooseFilter(ChatFilter.Bookmarks) },
+                                    label = { Text("Bookmarks") },
+                                )
+                            }
+                        }
                         items(projectGroups, key = { it.key }) { group ->
                             FilterChip(
+                                shape = CircleShape, colors = chipColors, border = null,
                                 selected = selectedGroup?.key == group.key,
                                 onClick = {
+                                    filter = ChatFilter.All
                                     projectGroupKey =
                                         if (selectedGroup?.key == group.key) null else group.key
                                 },
@@ -509,7 +629,7 @@ fun WorkspaceScreen(
                             )
                         }
                     }
-                    if (!showArchived)
+                    if (!showArchived && !searching && filter == ChatFilter.All)
                         SecondaryTabRow(
                             selectedTabIndex = if (settledTab) 1 else 0,
                             containerColor = Color.Transparent,
@@ -518,14 +638,14 @@ fun WorkspaceScreen(
                             Tab(
                                 selected = !settledTab,
                                 onClick = { settledTab = false },
-                                text = { Text("Current") },
+                                text = { Text("Current · ${current.size}") },
                                 modifier = Modifier.testTag("tab-current"),
                             )
                             Tab(
                                 selected = settledTab,
                                 onClick = { settledTab = true },
                                 text = {
-                                    Text(if (settled.isEmpty()) "Settled" else "Settled · ${settled.size}")
+                                    Text("Settled · ${settled.size}")
                                 },
                                 modifier = Modifier.testTag("tab-settled"),
                             )
@@ -536,6 +656,7 @@ fun WorkspaceScreen(
         contentWindowInsets = WindowInsets(0),
     ) { insets ->
         // The project chip on the dock names where a new task goes, so no caption above it.
+        val compact = LocalClientAppearance.current.compactChats
         val composer: (@Composable () -> Unit)? =
             if (
                 compactLayout &&
@@ -543,9 +664,12 @@ fun WorkspaceScreen(
                     (bottomComposer != null || bottomEnvironmentComposer != null)
             )
                 ({
-                    if (bottomEnvironmentComposer != null)
-                        bottomEnvironmentComposer(defaultProjectRef)
-                    else bottomComposer?.invoke(selectedProject ?: projects.firstOrNull())
+                    CompositionLocalProvider(LocalCompactDock provides
+                        (compact || inbox || catchUp || list.firstVisibleItemIndex > 0)) {
+                        if (bottomEnvironmentComposer != null)
+                            bottomEnvironmentComposer(defaultProjectRef)
+                        else bottomComposer?.invoke(selectedProject ?: projects.firstOrNull())
+                    }
                 })
             else null
         val link = LocalLink.current
@@ -570,6 +694,7 @@ fun WorkspaceScreen(
         ) { dockPadding ->
         LazyColumn(
             Modifier.fillMaxSize().contentSheen(waiting),
+            state = list,
             contentPadding =
                 PaddingValues(
                     start = 12.dp,
@@ -602,6 +727,57 @@ fun WorkspaceScreen(
                         }
                     }
                 }
+            if (inbox && !searching && !showArchived && waitingRows.isNotEmpty() && onReviewRequests != null)
+                item(key = "review-requests") {
+                    FilledTonalButton(
+                        onClick = { onReviewRequests(waitingRows.map { it.ref }) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Review in order · ${waitingRows.size}") }
+                }
+            if (isConnected && !showArchived && !showSnoozed && !searching &&
+                !settledTab && filter == ChatFilter.All && selectedGroup == null &&
+                (waitingRows.isNotEmpty() || running.isNotEmpty()) && !compact
+            ) item(key = "agent-overview") {
+                val waitingCount = waitingRows.size
+                val headline = when {
+                    waitingCount == 1 -> "1 request waiting"
+                    waitingCount > 1 -> "$waitingCount requests waiting"
+                    running.size == 1 -> "1 agent working"
+                    else -> "${running.size} agents working"
+                }
+                Surface(
+                    onClick = { chooseFilter(if (waitingCount > 0) ChatFilter.Inbox else ChatFilter.CatchUp) },
+                    color = Color.Transparent,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("agent-overview"),
+                ) {
+                    Row(
+                        Modifier.padding(start = 6.dp, top = 14.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        // The only colour on this screen: light where an agent is busy or waiting.
+                        EnergyOrb(
+                            if (waitingCount > 0) EnergyMode.NeedsYou else EnergyMode.Working,
+                            size = 32.dp,
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(headline, style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                if (waitingCount > 0) "Review in Inbox" else "Catch up",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Outlined.ArrowForward,
+                            null,
+                            Modifier.padding(end = 12.dp).size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
             sections.forEach { (heading, rows) ->
                 if (rows.isNotEmpty()) {
                     if (heading.isNotEmpty()) item(key = "section:$heading") {
@@ -618,7 +794,7 @@ fun WorkspaceScreen(
                     ) { row ->
                         val rowSettled = row.isSettled()
                         val swipeable =
-                            !row.thread.needsAttention && !row.thread.isWorking() && canSettle(row.ref)
+                            !showArchived && !row.thread.needsAttention && !row.thread.isWorking() && canSettle(row.ref)
                         SettleSwipe(
                             settled = rowSettled,
                             generation = swipeGenerations[settleKey(row.ref)] ?: 0,
@@ -658,11 +834,14 @@ fun WorkspaceScreen(
                     }
                 }
             }
-            val tabEmpty = if (settledTab) settled.isEmpty() else current.isEmpty()
+            val tabEmpty = sections.all { it.second.isEmpty() }
             if (tabEmpty && visibleThreads.isNotEmpty() && query.isBlank())
                 item(key = "tab-empty") {
                     Text(
-                        if (settledTab) "Nothing settled yet. Swipe a finished chat to settle it."
+                        if (savedOnly) "No bookmarked chats"
+                        else if (inbox) "No outstanding requests"
+                        else if (catchUp) "You’re caught up"
+                        else if (settledTab) "Nothing settled yet. Swipe a finished chat to settle it."
                         else "All caught up",
                         Modifier.fillMaxWidth().padding(vertical = 24.dp),
                         style = MaterialTheme.typography.bodyMedium,
@@ -721,25 +900,19 @@ private fun WorkspaceThreadRow(
     val working = thread.isWorking()
     val tint =
         when {
-            attention -> MaterialTheme.colorScheme.tertiary
-            working -> MaterialTheme.colorScheme.primary
+            thread.failed -> MaterialTheme.colorScheme.error
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
         color =
-            when {
-                // Neutral fill; the tertiary icon already flags it. A light tertiary (yellow)
-                // fill on a whole row drowns the text.
-                attention -> MaterialTheme.colorScheme.surfaceContainerHigh
-                isSelected -> MaterialTheme.colorScheme.secondaryContainer
-                else -> Color.Transparent
-            },
+            // No fills for state: the orb carries it. Only the open chat gets a surface.
+            if (isSelected) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent,
         modifier = modifier.fillMaxWidth().semantics { selected = isSelected },
     ) {
         val secondary =
-            "$project · ${if (attention) "Needs your input" else thread.status.replace('_', ' ').replaceFirstChar { it.uppercase() }}"
+            "${thread.activityLabel()} · $project"
         val time = relativeThreadTime(thread.updatedAt)
         val changeTint = rememberChangeTint(secondary, fresh)
         val tintColor = MaterialTheme.colorScheme.secondaryContainer
@@ -747,34 +920,35 @@ private fun WorkspaceThreadRow(
             Modifier.drawBehind {
                 if (changeTint > 0f) drawRect(tintColor.copy(alpha = changeTint))
             }
-                .padding(horizontal = 8.dp, vertical = 12.dp),
+                .padding(horizontal = 8.dp, vertical = if (LocalClientAppearance.current.compactChats) 6.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             val icon =
                 when {
                     attention -> Icons.Outlined.ErrorOutline
+                    thread.failed -> Icons.Outlined.ErrorOutline
                     thread.pinned -> Icons.Outlined.PushPin
                     working -> Icons.Outlined.Code
                     thread.status == "completed" -> Icons.Outlined.Check
                     else -> Icons.Outlined.SmartToy
                 }
-            // A status change morphs the badge's shape and colour instead of swapping it.
-            MorphingStatusBadge(icon, tint.copy(alpha = .09f)) {
-                Crossfade(icon, animationSpec = tween(250), label = "status-icon") { shown ->
-                Icon(
-                    shown,
-                    null,
-                    tint = tint,
-                    modifier = Modifier.size(20.dp),
-                )
+            // Lightweight icons with no container. Live states trade the icon for energy.
+            val energy = when {
+                attention -> EnergyMode.NeedsYou
+                working -> EnergyMode.Working
+                else -> EnergyMode.Idle
+            }
+            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                Crossfade(energy to icon, animationSpec = tween(250), label = "status-icon") { (lit, shown) ->
+                    if (lit != EnergyMode.Idle) EnergyOrb(lit, size = 26.dp)
+                    else Icon(shown, null, tint = tint, modifier = Modifier.size(20.dp))
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     thread.title.ifBlank { "Untitled chat" },
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -783,8 +957,7 @@ private fun WorkspaceThreadRow(
                 SameSizeSwap(secondary) { text ->
                     Text(
                         text,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -794,7 +967,7 @@ private fun WorkspaceThreadRow(
             SameSizeSwap(time) { text ->
                 Text(
                     text,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -871,8 +1044,6 @@ private fun SettleSwipe(
     }
 }
 
-private fun T3Thread.isWorking() =
-    activeRunId != null || status in setOf("queued", "preparing", "starting", "running", "waiting")
 
 private fun relativeThreadTime(value: String): String = runCatching {
     val minutes = Duration.between(Instant.parse(value), Instant.now()).toMinutes().coerceAtLeast(0)

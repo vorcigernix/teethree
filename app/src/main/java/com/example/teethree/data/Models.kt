@@ -75,6 +75,7 @@ data class T3Thread(
     val limitRecovery: JsonObject? = null,
     val hasPendingRuntimeRequest: Boolean = false,
     val pendingGuestMessageCount: Int = 0,
+    val pendingRequestKind: String? = null,
 )
 
 @Serializable

@@ -1,10 +1,8 @@
 package com.example.teethree.ui
 
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,46 +11,31 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldLayout
@@ -68,13 +51,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -91,32 +74,17 @@ import com.example.teethree.data.ChatAttachment
 import com.example.teethree.data.ComposerContextSelection
 import com.example.teethree.data.ComposerDraft
 import com.example.teethree.data.ConnectionStatus
-import com.example.teethree.data.ModelSelection
-import com.example.teethree.data.SavedConnection
 import com.example.teethree.data.NativeMcpApp
-import com.example.teethree.data.ProjectDefaultsTools
-import com.example.teethree.data.RepositoryState
-import com.example.teethree.data.T3Repository
+import com.example.teethree.data.SavedConnection
 import com.example.teethree.data.ThreadSearchJump
-import com.example.teethree.data.WorkspaceEnvironmentShell
-import com.example.teethree.data.WorkspaceProjectRef
-import com.example.teethree.data.effectiveProjectDefaults
-import com.example.teethree.data.nullableString
-import com.example.teethree.data.obj
-import com.example.teethree.data.parseModelSelection
-import com.example.teethree.data.projectDefaultModelOptions
-import com.example.teethree.data.resolvedNewTaskWorkspaceMode
+import com.example.teethree.data.WorkspaceThreadRef
+import com.example.teethree.data.attentionQueue
 import com.example.teethree.ui.adaptive.ConversationPaneScaffold
 import com.example.teethree.ui.adaptive.FoldSafeContent
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 @Serializable
 private data class ComposerContextTarget(
@@ -139,7 +107,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                 (it.cloudAccountId == null || it.cloudAccountId == cloudAccount.identity?.accountId)
         }
     }
-    var screen by rememberSaveable { mutableStateOf("workspace") }
+    var screen by rememberSaveable { mutableStateOf(AppRoute.Workspace) }
     var openedMcpApp by rememberSaveable { mutableStateOf<String?>(null) }
     var openedAttachment by rememberSaveable { mutableStateOf<String?>(null) }
     var attachmentConnectionId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -181,22 +149,81 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
     val incomingShare = app.incomingShares.find { it.id == app.selectedIncomingShareId }
     val pairingVisible =
         app.initialized &&
-            (screen == "pair" ||
+            (screen == AppRoute.Pair ||
                 (app.connections.isEmpty() &&
-                    screen !in setOf("cloud", "notifications", "usage", "share", "shares")))
+                    screen !in setOf(AppRoute.Cloud, AppRoute.Notifications, AppRoute.Usage, AppRoute.Share, AppRoute.Shares)))
 
     fun startPairing(link: String) {
         destinationState.removeState("pair:$pairingSession")
         pairingSession += 1
         pairingLink = link
-        screen = "pair"
+        screen = AppRoute.Pair
     }
 
     fun startNewTask(projectId: String? = null) {
         destinationState.removeState("${app.activeConnectionId}:new:$newTaskSession")
         newTaskSession += 1
         newTaskProjectId = projectId
-        screen = "new"
+        screen = AppRoute.New
+    }
+
+    var spokenGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    var workspaceCommand by rememberSaveable { mutableStateOf<SupervisionCommand?>(null) }
+    // Review only the explicit selection, never an unsolicited request that arrived later.
+    var reviewQueue by remember { mutableStateOf(emptyList<WorkspaceThreadRef>()) }
+    var reviewStarted by remember { mutableStateOf(false) }
+    fun review(refs: List<WorkspaceThreadRef>) {
+        reviewStarted = false
+        reviewQueue = refs
+        refs.firstOrNull()?.let(model::openWorkspaceThread)
+    }
+    val reviewing = reviewQueue.firstOrNull()
+    val onReviewThread = reviewing != null && reviewing.connectionId == app.activeConnectionId &&
+        reviewing.threadId == selectedThread?.id && screen == AppRoute.Workspace
+    LaunchedEffect(reviewing, onReviewThread, repository.pendingRequests, repository.threadLoading,
+        repository.shellReady, connected, app.busy) {
+        if (reviewing == null) return@LaunchedEffect
+        if (!onReviewThread) {
+            if (reviewStarted) review(emptyList())
+            return@LaunchedEffect
+        }
+        if (!connected || !repository.shellReady || repository.threadLoading || app.busy)
+            return@LaunchedEffect
+        if (repository.pendingRequests.isNotEmpty()) reviewStarted = true
+        else if (reviewStarted) {
+            val waiting = workspaceSources.attentionQueue().toSet()
+            val remaining = reviewQueue.drop(1).filter { it in waiting }
+            review(remaining)
+            if (remaining.isEmpty()) scope.launch { snackbar.showSnackbar("Review complete") }
+        }
+    }
+    fun supervise(command: SupervisionCommand) {
+        when (command) {
+            SupervisionCommand.Inbox, SupervisionCommand.CatchUp -> {
+                review(emptyList())
+                spokenGroup = null
+                showArchived = false
+                workspaceCommand = command
+                model.selectThread(null)
+                screen = AppRoute.Workspace
+            }
+            SupervisionCommand.Next -> {
+                if (onReviewThread && reviewQueue.size > 1) {
+                    review(reviewQueue.drop(1))
+                    return
+                }
+                review(emptyList())
+                val queue = workspaceSources.attentionQueue()
+                val index = queue.indexOfFirst {
+                    it.connectionId == app.activeConnectionId && it.threadId == selectedThread?.id
+                }
+                val next = queue.getOrNull(index + 1) ?: queue.firstOrNull()?.takeIf { index > 0 }
+                if (next != null) model.openWorkspaceThread(next)
+                else scope.launch { snackbar.showSnackbar("No other requests waiting") }
+            }
+            SupervisionCommand.NewTask -> startNewTask()
+            SupervisionCommand.Read -> scope.launch { snackbar.showSnackbar("Open a chat to read a response") }
+        }
     }
 
     fun openComposerContext(threadId: String?, projectId: String?) {
@@ -208,12 +235,14 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
         if (incomingLink != null && app.initialized) {
             val route = parseAwarenessRoute(incomingLink)
             when {
+                incomingLink == "teethree://inbox" -> supervise(SupervisionCommand.Inbox)
+                incomingLink == "teethree://new-task" -> startNewTask()
                 route is AwarenessRoute.Thread -> {
                     model.openNotification(route)
-                    screen = "workspace"
+                    screen = AppRoute.Workspace
                 }
-                route is AwarenessRoute.Usage -> screen = "usage"
-                model.handleSignInLink(incomingLink) -> screen = "cloud"
+                route is AwarenessRoute.Usage -> screen = AppRoute.Usage
+                model.handleSignInLink(incomingLink) -> screen = AppRoute.Cloud
                 else -> startPairing(incomingLink)
             }
             onLinkConsumed()
@@ -225,16 +254,16 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
         fun encode(value: String) =
             java.net.URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
         AgentNotifications.setThreadOnScreen(
-            if (screen == "workspace" && environmentId != null && threadId != null)
+            if (screen == AppRoute.Workspace && environmentId != null && threadId != null)
                 "/threads/${encode(environmentId)}/${encode(threadId)}"
             else null
         )
     }
     LaunchedEffect(screen, repository.pendingRequests) {
-        if (screen == "mcp" && repository.pendingRequests.isNotEmpty()) screen = "workspace"
+        if (screen == AppRoute.Mcp && repository.pendingRequests.isNotEmpty()) screen = AppRoute.Workspace
     }
     LaunchedEffect(app.selectedIncomingShareId) {
-        if (app.selectedIncomingShareId != null) screen = "share"
+        if (app.selectedIncomingShareId != null) screen = AppRoute.Share
     }
     LaunchedEffect(app.error) {
         app.error?.let {
@@ -247,22 +276,26 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
         if (completion.connectionId == app.activeConnectionId) {
             val source =
                 when (completion.action) {
-                    AppAction.Pair -> "pair"
-                    AppAction.LaunchConversation -> "new"
-                    AppAction.CreateProject -> "project"
-                    AppAction.ImportShare -> "share"
-                    AppAction.OpenWorkspaceTask -> "workspace"
+                    AppAction.Pair -> AppRoute.Pair
+                    AppAction.LaunchConversation -> AppRoute.New
+                    AppAction.CreateProject -> AppRoute.Project
+                    AppAction.ImportShare -> AppRoute.Share
+                    AppAction.OpenWorkspaceTask -> AppRoute.Workspace
                 }
-            if (screen == source || (completion.action == AppAction.Pair && screen == "cloud")) {
+            if (screen == source || (completion.action == AppAction.Pair && screen == AppRoute.Cloud)) {
                 if (completion.action in setOf(AppAction.ImportShare, AppAction.OpenWorkspaceTask))
                     startNewTask(completion.projectId)
-                else screen = "workspace"
+                else screen = AppRoute.Workspace
                 if (completion.action == AppAction.Pair) pairingLink = ""
             }
         }
         model.consumeActionCompletion(completion.id)
     }
-    BackHandler(enabled = screen != "workspace") { screen = "workspace" }
+    fun navigateBack() {
+        if (screen == AppRoute.Share) model.selectIncomingShare(null)
+        screen = screen.parent
+    }
+    BackHandler(enabled = screen != AppRoute.Workspace) { navigateBack() }
     LaunchedEffect(showArchived) { model.setWorkspaceArchived(showArchived) }
 
     var handsFree by rememberSaveable { mutableStateOf(false) }
@@ -292,7 +325,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                     app.outbox
                         .filterKeys { it.startsWith("${app.activeConnectionId}:") }
                         .values
-                        .sumOf { it.size },
+                        .sumOf { it.size } + app.pendingReplies.count { it.connectionId == app.activeConnectionId },
                 running = repository.threads.count { it.activeRunId != null },
                 waiting = repository.threads.count { it.needsAttention },
                 error = repository.error,
@@ -320,12 +353,27 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
         selectedThread.takeIf {
             tabletopHinge != null &&
                 !tabletopDismissed &&
-                screen == "workspace" &&
+                screen == AppRoute.Workspace &&
                 app.preferences.composerInput != "keyboard"
         }
     T3Theme(app.theme, appearance = app.preferences.appearance) {
       CompositionLocalProvider(
           LocalComposerInputMode provides composerInputMode,
+          LocalSupervision provides ::supervise,
+          LocalProjectCommand provides { name ->
+              val group = com.example.teethree.data.groupWorkspaceProjects(
+                  workspaceSources, app.preferences.projectGrouping
+              ).singleOrNull { !it.archived && it.label.equals(name, ignoreCase = true) }
+              if (group == null) scope.launch { snackbar.showSnackbar("Choose a project from Chats") }
+              else {
+                  review(emptyList())
+                  showArchived = false
+                  workspaceCommand = null
+                  spokenGroup = group.key
+                  model.selectThread(null)
+                  screen = AppRoute.Workspace
+              }
+          },
           LocalLink provides link.takeIf { connection != null && !authBlocked },
           LocalGlassBlur provides rememberGlassBlurAllowed(),
       ) {
@@ -334,7 +382,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                 onDismiss = { connectionHelp = false },
                 onSwitchHost = {
                     connectionHelp = false
-                    screen = "settings"
+                    screen = AppRoute.Settings
                 },
                 onRePair = {
                     connectionHelp = false
@@ -359,7 +407,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                             true
                         }
                         Key.Comma -> {
-                            screen = "settings"
+                            screen = AppRoute.Settings
                             true
                         }
                         else -> false
@@ -383,7 +431,12 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                             else -> tabletopThread.runtimeMode
                         },
                     timeline = repository.timeline,
-                    pendingRequests = repository.pendingRequests,
+                    pendingRequests = repository.pendingRequests.filterNot { request ->
+                        app.pendingReplies.any {
+                            it.connectionId == app.activeConnectionId && it.threadId == tabletopThread.id &&
+                                it.request.id == request.id
+                        }
+                    },
                     draft = app.drafts[model.draftKey(tabletopThread.id)] ?: ComposerDraft(),
                     busy = app.busy,
                     canOperate = canOperate,
@@ -403,9 +456,9 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
             else
             FoldSafeContent(
                 avoidVerticalHinges =
-                    screen != "workspace" || app.connections.isEmpty() || !app.initialized
+                    screen != AppRoute.Workspace || app.connections.isEmpty() || !app.initialized
             ) { windowAdaptiveInfo ->
-                val globalRoutes = listOf("workspace", "tools", "environment", "settings")
+                val globalRoutes = listOf(AppRoute.Workspace, AppRoute.Tools, AppRoute.Environment, AppRoute.Settings)
                 val navigationVisible =
                     app.initialized && app.connections.isNotEmpty() && screen in globalRoutes
                 val recommendedType =
@@ -414,10 +467,10 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                     recommendedType != NavigationSuiteType.WideNavigationRailCollapsed
                 val destinations =
                     listOf(
-                        Triple("workspace", "Chats", Icons.Outlined.ChatBubbleOutline),
-                        Triple("tools", "Tools", Icons.Outlined.Code),
-                        Triple("environment", "Environment", Icons.Outlined.Tune),
-                        Triple("settings", "Settings", Icons.Outlined.Settings),
+                        Triple(AppRoute.Workspace, "Chats", Icons.Outlined.ChatBubbleOutline),
+                        Triple(AppRoute.Tools, "Tools", Icons.Outlined.Code),
+                        Triple(AppRoute.Environment, "Environment", Icons.Outlined.Tune),
+                        Triple(AppRoute.Settings, "Settings", Icons.Outlined.Settings),
                     )
                 LaunchedEffect(compactNavigation) { if (!compactNavigation) drawer.close() }
                 ModalNavigationDrawer(
@@ -443,10 +496,10 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                     Text("New task", Modifier.padding(start = 8.dp))
                                 }
                                 destinations.forEach { (route, label, icon) ->
-                                    if (route == "settings") Spacer(Modifier.weight(1f))
+                                    if (route == AppRoute.Settings) Spacer(Modifier.weight(1f))
                                     val enabled =
-                                        route == "settings" ||
-                                            route == "workspace" ||
+                                        route == AppRoute.Settings ||
+                                            route == AppRoute.Workspace ||
                                             app.activeConnectionId != null
                                     NavigationDrawerItem(
                                         label = { Text(label) },
@@ -497,10 +550,10 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                             Icon(Icons.Outlined.Add, "New task")
                                         }
                                         destinations.forEach { (route, label, icon) ->
-                                            if (route == "settings") Spacer(Modifier.weight(1f))
+                                            if (route == AppRoute.Settings) Spacer(Modifier.weight(1f))
                                             val enabled =
-                                                route == "settings" ||
-                                                    route == "workspace" ||
+                                                route == AppRoute.Settings ||
+                                                    route == AppRoute.Workspace ||
                                                     app.activeConnectionId != null
                                             Surface(
                                                 onClick = { screen = route },
@@ -530,7 +583,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                             HostIndicator(
                                                 onClick = {
                                                     if (link.phase.offline) connectionHelp = true
-                                                    else screen = "settings"
+                                                    else screen = AppRoute.Settings
                                                 },
                                                 label = link.info.host,
                                                 modifier = Modifier.padding(vertical = 8.dp),
@@ -543,7 +596,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                             destinationState.SaveableStateProvider(
                                 when {
                                     pairingVisible -> "pair:$pairingSession"
-                                    screen == "new" ->
+                                    screen == AppRoute.New ->
                                         "${app.activeConnectionId}:new:$newTaskSession"
                                     else -> "${app.activeConnectionId}:$screen"
                                 }
@@ -559,25 +612,25 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                 style = MaterialTheme.typography.bodyLarge,
                                             )
                                         }
-                                    screen == "cloud" ||
+                                    screen == AppRoute.Cloud ||
                                         (authBlocked &&
                                             screen !in
                                                 setOf(
-                                                    "pair",
-                                                    "settings",
-                                                    "notifications",
-                                                    "usage",
-                                                    "share",
-                                                    "shares",
+                                                    AppRoute.Pair,
+                                                    AppRoute.Settings,
+                                                    AppRoute.Notifications,
+                                                    AppRoute.Usage,
+                                                    AppRoute.Share,
+                                                    AppRoute.Shares,
                                                 )) ->
                                         T3ConnectScreen(
                                             model.cloud,
                                             app.connections,
                                             onConnect = { model.saveCloudConnection(it) },
-                                            onBack = { screen = "settings" },
+                                            onBack = ::navigateBack,
                                             onRemoved = { model.forgetCloudEnvironment(it) },
                                         )
-                                    screen == "share" && incomingShare != null ->
+                                    screen == AppRoute.Share && incomingShare != null ->
                                         IncomingShareScreen(
                                             draft = incomingShare,
                                             connections =
@@ -597,42 +650,42 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                             onImport = { model.importIncomingShare(it) },
                                             onClose = {
                                                 model.selectIncomingShare(null)
-                                                screen = "shares"
+                                                screen = AppRoute.Shares
                                             },
                                             onDiscard = {
                                                 model.discardIncomingShare(incomingShare.id)
                                             },
                                         )
-                                    screen == "shares" || screen == "share" ->
+                                    screen == AppRoute.Shares || screen == AppRoute.Share ->
                                         IncomingShareListScreen(
                                             app.incomingShares,
                                             app.stagingShare,
                                             onOpen = model::selectIncomingShare,
-                                            onBack = { screen = "settings" },
+                                            onBack = ::navigateBack,
                                         )
-                                    screen == "usage-details" ->
+                                    screen == AppRoute.UsageDetails ->
                                         RichUsageScreen(
                                             model.repository,
-                                            onBack = { screen = "settings" },
-                                            onManageAccounts = { screen = "environment" },
+                                            onBack = ::navigateBack,
+                                            onManageAccounts = { screen = AppRoute.Environment },
                                             configs = model.usageConfigurations,
                                             environmentLabel =
                                                 connection?.label ?: "Current environment",
                                         )
-                                    screen == "notifications" ->
+                                    screen == AppRoute.Notifications ->
                                         AwarenessSettingsScreen(
-                                            onBack = { screen = "settings" },
+                                            onBack = ::navigateBack,
                                             onPreferencesChanged = model.awareness::refresh,
                                             registrationStatus = notificationStatus,
                                         )
-                                    screen == "usage" ->
+                                    screen == AppRoute.Usage ->
                                         SubscriptionUsageScreen(
                                             usage,
-                                            onBack = { screen = "settings" },
+                                            onBack = ::navigateBack,
                                             onRefresh = { model.refreshUsage() },
-                                            onDetails = { screen = "usage-details" },
+                                            onDetails = { screen = AppRoute.UsageDetails },
                                         )
-                                    screen == "attachment" &&
+                                    screen == AppRoute.Attachment &&
                                         openedAttachment != null &&
                                         attachmentConnectionId != null &&
                                         attachmentConnectionId == app.activeConnectionId ->
@@ -641,18 +694,18 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                             Json.decodeFromString<ChatAttachment>(
                                                 openedAttachment!!
                                             ),
-                                            onBack = { screen = "workspace" },
+                                            onBack = ::navigateBack,
                                         )
-                                    screen == "mcp" &&
+                                    screen == AppRoute.Mcp &&
                                         openedMcpApp != null &&
                                         selectedThread != null ->
                                         McpAppScreen(
                                             model.repository,
                                             selectedThread.id,
                                             Json.decodeFromString<NativeMcpApp>(openedMcpApp!!),
-                                            onBack = { screen = "workspace" },
+                                            onBack = ::navigateBack,
                                         )
-                                    screen == "browser" && selectedThread != null -> {
+                                    screen == AppRoute.Browser && selectedThread != null -> {
                                         val captureGeneration =
                                             remember(app.activeConnectionId, selectedThread.id) {
                                                 model.repository.connectionGeneration
@@ -660,7 +713,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                         BrowserPreviewScreen(
                                             model.repository,
                                             selectedThread.id,
-                                            onBack = { screen = "workspace" },
+                                            onBack = ::navigateBack,
                                             onAddContext = { record ->
                                                 app.activeConnectionId?.let { owner ->
                                                     model.insertComposerContext(
@@ -672,17 +725,17 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                         )
                                                     )
                                                 }
-                                                screen = "workspace"
+                                                screen = AppRoute.Workspace
                                             },
                                         )
                                     }
-                                    screen == "device" && selectedThread != null ->
+                                    screen == AppRoute.Device && selectedThread != null ->
                                         DevicePreviewScreen(
                                             model.repository,
                                             selectedThread.id,
-                                            onBack = { screen = "workspace" },
+                                            onBack = ::navigateBack,
                                         )
-                                    screen == "pair" || app.connections.isEmpty() ->
+                                    screen == AppRoute.Pair || app.connections.isEmpty() ->
                                         ConnectionScreen(
                                             loading = app.busy,
                                             error = app.error,
@@ -691,11 +744,11 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                             },
                                             onBack =
                                                 if (app.connections.isEmpty()) null
-                                                else ({ screen = "settings" }),
+                                                else ({ screen = AppRoute.Settings }),
                                             initialUrl = pairingLink,
-                                            onT3Connect = { screen = "cloud" },
+                                            onT3Connect = { screen = AppRoute.Cloud },
                                         )
-                                    screen == "settings" ->
+                                    screen == AppRoute.Settings ->
                                         SettingsScreen(
                                             theme = app.theme,
                                             onThemeChange = model::setTheme,
@@ -708,22 +761,22 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                             activeConnectionId = app.activeConnectionId,
                                             onConnectionSelect = {
                                                 model.connect(it)
-                                                screen = "workspace"
+                                                screen = AppRoute.Workspace
                                             },
                                             onDisconnect = model::disconnect,
                                             onConnectionDelete = model::removeConnection,
                                             onAddConnection = {
                                                 startPairing("")
                                             },
-                                            onEnvironmentSettings = { screen = "environment" },
-                                            onNotifications = { screen = "notifications" },
-                                            onUsage = { screen = "usage-details" },
+                                            onEnvironmentSettings = { screen = AppRoute.Environment },
+                                            onNotifications = { screen = AppRoute.Notifications },
+                                            onUsage = { screen = AppRoute.UsageDetails },
                                             onCommands = { commandsVisible = true },
-                                            onIncomingShares = { screen = "shares" },
-                                            onT3Connect = { screen = "cloud" },
-                                            onBack = { screen = "workspace" },
+                                            onIncomingShares = { screen = AppRoute.Shares },
+                                            onT3Connect = { screen = AppRoute.Cloud },
+                                            onBack = ::navigateBack,
                                         )
-                                    screen == "new" ->
+                                    screen == AppRoute.New ->
                                         NewConversationScreen(
                                             service = model.repository,
                                             connectionKey = app.activeConnectionId,
@@ -734,6 +787,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                             busy = app.busy,
                                             busyLabel = app.busyLabel,
                                             canOperate = canOperate,
+                                            readDraft = { model.state.value.drafts[model.draftKey(null)] ?: ComposerDraft() },
                                             onDraftChange = { model.updateDraft(null, it) },
                                             onCancelTransfer = model::cancelTransfer,
                                             onAttach = { model.attach(null, it) },
@@ -763,9 +817,9 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                     workspace,
                                                 )
                                             },
-                                            onBack = { screen = "workspace" },
+                                            onBack = ::navigateBack,
                                         )
-                                    screen == "project" ->
+                                    screen == AppRoute.Project ->
                                         AddProjectScreen(
                                             busy = app.busy,
                                             canOperate = canOperate,
@@ -773,42 +827,42 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                             onCreate = { title, path ->
                                                 model.createProject(title, path)
                                             },
-                                            onBack = { screen = "workspace" },
-                                            onOpenOnboarding = { screen = "project-onboarding" },
+                                            onBack = ::navigateBack,
+                                            onOpenOnboarding = { screen = AppRoute.ProjectOnboarding },
                                         )
-                                    screen == "project-onboarding" ->
+                                    screen == AppRoute.ProjectOnboarding ->
                                         ProjectOnboardingScreen(
                                             model.repository,
                                             app.activeConnectionId.orEmpty(),
-                                            onBack = { screen = "project" },
+                                            onBack = ::navigateBack,
                                             onProjectReady = { startNewTask(it) },
                                         )
-                                    screen == "tools" ->
+                                    screen == AppRoute.Tools ->
                                         key(app.activeConnectionId) {
                                             ToolsScreen(
                                                 model.repository,
                                                 repository.projects,
-                                                onBack = { screen = "workspace" },
+                                                onBack = ::navigateBack,
                                                 initialProjectId = toolsProjectId,
                                             )
                                         }
-                                    screen == "environment" ->
+                                    screen == AppRoute.Environment ->
                                         key(app.activeConnectionId) {
                                             EnvironmentScreen(
                                                 model.repository,
                                                 repository.projects,
                                                 repository.providers,
-                                                onBack = { screen = "settings" },
+                                                onBack = ::navigateBack,
                                                 onAdvancedSettings = {
                                                     settingsPage = it
-                                                    screen = "advanced-settings"
+                                                    screen = AppRoute.AdvancedSettings
                                                 },
                                             )
                                         }
-                                    screen == "advanced-settings" ->
+                                    screen == AppRoute.AdvancedSettings ->
                                         AdvancedSettingsScreen(
                                             model.repository,
-                                            onBack = { screen = "environment" },
+                                            onBack = ::navigateBack,
                                             initialPage = settingsPage,
                                             client =
                                                 ClientSettingsControls(
@@ -830,39 +884,39 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                     model.selectThread(null)
                                             },
                                         )
-                                    screen == "history" && selectedThread != null ->
+                                    screen == AppRoute.History && selectedThread != null ->
                                         ConversationHistoryScreen(
                                             repository = model.repository,
                                             thread = selectedThread,
-                                            onBack = { screen = "workspace" },
+                                            onBack = ::navigateBack,
                                             onForked = {
                                                 model.selectThread(it)
-                                                screen = "workspace"
+                                                screen = AppRoute.Workspace
                                             },
                                         )
-                                    screen == "thread-settings" && selectedThread != null ->
+                                    screen == AppRoute.ThreadSettings && selectedThread != null ->
                                         ThreadSettingsScreen(
                                             repository = model.repository,
                                             thread = selectedThread,
                                             providers = repository.providers,
-                                            onBack = { screen = "workspace" },
+                                            onBack = ::navigateBack,
                                         )
-                                    screen == "history-search" && selectedThread != null ->
+                                    screen == AppRoute.HistorySearch && selectedThread != null ->
                                         ThreadSearchScreen(
                                             model.repository,
                                             selectedThread,
-                                            onBack = { screen = "workspace" },
+                                            onBack = ::navigateBack,
                                             onJump = { jump ->
                                                 if (
                                                     jump.connectionId == app.activeConnectionId &&
                                                         jump.threadId == selectedThread.id
                                                 ) {
                                                     pendingSearchJump = Json.encodeToString(jump)
-                                                    screen = "workspace"
+                                                    screen = AppRoute.Workspace
                                                 }
                                             },
                                         )
-                                    screen == "terminal" && selectedThread != null -> {
+                                    screen == AppRoute.Terminal && selectedThread != null -> {
                                         val project =
                                             repository.projects.find {
                                                 it.id == selectedThread.projectId
@@ -892,7 +946,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                 }
                                             TerminalScreen(
                                                 session,
-                                                onBack = { screen = "workspace" },
+                                                onBack = ::navigateBack,
                                                 onAddContext = { record ->
                                                     app.activeConnectionId?.let { owner ->
                                                         model.insertComposerContext(
@@ -904,7 +958,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                             )
                                                         )
                                                     }
-                                                    screen = "workspace"
+                                                    screen = AppRoute.Workspace
                                                 },
                                             )
                                         }
@@ -916,6 +970,20 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                             adaptiveInfo = windowAdaptiveInfo,
                                             listPane = { showDetail ->
                                                 WorkspaceScreen(
+                                                    onReviewRequests = { refs ->
+                                                        review(refs)
+                                                        refs.firstOrNull()?.takeIf {
+                                                            it.connectionId == app.activeConnectionId
+                                                        }?.let { showDetail(it.threadId) }
+                                                    },
+                                                    openProjectGroup = spokenGroup,
+                                                    openInbox = workspaceCommand == SupervisionCommand.Inbox,
+                                                    openCatchUp = workspaceCommand == SupervisionCommand.CatchUp,
+                                                    onCommandHandled = {
+                                                        workspaceCommand = null
+                                                        spokenGroup = null
+                                                    },
+                                                    bookmarks = app.bookmarks,
                                                     environments =
                                                         workspaceSources.takeIf { it.isNotEmpty() },
                                                     selectedConnectionId = app.activeConnectionId,
@@ -937,6 +1005,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                         model.setSettled(thread, settled)
                                                     },
                                                     onEnvironmentThreadOpen = { ref ->
+                                                        review(emptyList())
                                                         if (
                                                             ref.connectionId ==
                                                                 app.activeConnectionId
@@ -961,18 +1030,18 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                     showArchived = showArchived,
                                                     onShowArchivedChange = { showArchived = it },
                                                     onThreadOpen = {
-                                                        screen = "workspace"
+                                                        screen = AppRoute.Workspace
                                                         model.selectThread(it.id)
                                                         showDetail(it.id)
                                                     },
                                                     onNewThread = { startNewTask() },
-                                                    onSettings = { screen = "settings" },
-                                                    onConnect = { screen = "settings" },
+                                                    onSettings = { screen = AppRoute.Settings },
+                                                    onConnect = { screen = AppRoute.Settings },
                                                     onRefresh = model::reconnect,
-                                                    onAddProject = { screen = "project" },
+                                                    onAddProject = { screen = AppRoute.Project },
                                                     onTools = {
                                                         toolsProjectId = null
-                                                        screen = "tools"
+                                                        screen = AppRoute.Tools
                                                     },
                                                     canCreateThread = canOperate,
                                                     selectedThreadId = selectedThread?.id,
@@ -1063,7 +1132,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                                             .id
                                                                             ) {
                                                                                 terminalId = it
-                                                                                screen = "terminal"
+                                                                                screen = AppRoute.Terminal
                                                                             }
                                                                         },
                                                                     )
@@ -1075,7 +1144,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                     selectedThread.id,
                                                                     onOpenTerminal = {
                                                                         terminalId = it
-                                                                        screen = "terminal"
+                                                                        screen = AppRoute.Terminal
                                                                     },
                                                                     onWorkLocally =
                                                                         if (canOperate && !app.busy)
@@ -1108,7 +1177,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                                                     descriptor
                                                                                                 )
                                                                                         screen =
-                                                                                            "mcp"
+                                                                                            AppRoute.Mcp
                                                                                     })
                                                                                 else null,
                                                                         )
@@ -1118,17 +1187,21 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                     item.mcpApp?.let {
                                                                         openedMcpApp =
                                                                             Json.encodeToString(it)
-                                                                        screen = "mcp"
+                                                                        screen = AppRoute.Mcp
                                                                     }
                                                                 },
                                                                 onBrowserPreview = {
-                                                                    screen = "browser"
+                                                                    screen = AppRoute.Browser
                                                                 },
                                                                 onDevicePreview = {
-                                                                    screen = "device"
+                                                                    screen = AppRoute.Device
                                                                 },
                                                                 embedded = !compactNavigation,
                                                                 onStatus = { statusOpen = true },
+                                                                reviewRemaining = if (onReviewThread) reviewQueue.size else 0,
+                                                                onEndReview = { review(emptyList()) },
+                                                                bookmarked = model.draftKey(selectedThread.id) in app.bookmarks,
+                                                                onBookmark = { model.toggleBookmark(selectedThread.id) },
                                                                 onToggleSettled = {
                                                                     model.toggleSettled(
                                                                         selectedThread
@@ -1156,6 +1229,10 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                 connected = connected,
                                                                 error = repository.error,
                                                                 onBack = showList,
+                                                                readDraft = {
+                                                                    model.state.value.drafts[model.draftKey(selectedThread.id)]
+                                                                        ?: ComposerDraft()
+                                                                },
                                                                 onDraftChange = {
                                                                     model.updateDraft(
                                                                         selectedThread.id,
@@ -1183,16 +1260,16 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                         Json.encodeToString(
                                                                             attachment
                                                                         )
-                                                                    screen = "attachment"
+                                                                    screen = AppRoute.Attachment
                                                                 },
-                                                                onHistory = { screen = "history" },
+                                                                onHistory = { screen = AppRoute.History },
                                                                 onTools = {
                                                                     toolsProjectId =
                                                                         selectedThread.projectId
-                                                                    screen = "tools"
+                                                                    screen = AppRoute.Tools
                                                                 },
                                                                 onSettings = {
-                                                                    screen = "thread-settings"
+                                                                    screen = AppRoute.ThreadSettings
                                                                 },
                                                                 onTerminal =
                                                                     if (
@@ -1206,7 +1283,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                     )
                                                                         ({
                                                                             terminalId = "term-1"
-                                                                            screen = "terminal"
+                                                                            screen = AppRoute.Terminal
                                                                         })
                                                                     else null,
                                                                 onSend = {
@@ -1220,7 +1297,16 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                         )
                                                                 },
                                                                 canQueue = canQueue,
-                                                                pendingReplies = app.pendingReplies.keys,
+                                                                pendingReplies = app.pendingReplies.filter {
+                                                                    it.connectionId == app.activeConnectionId &&
+                                                                        it.threadId == selectedThread.id
+                                                                },
+                                                                sendingReply = app.sendingReply,
+                                                                onCancelReply = model::cancelReply,
+                                                                sendingQueued = app.sendingQueue == model.draftKey(selectedThread.id),
+                                                                queueFailed = model.draftKey(selectedThread.id) in app.failedQueues,
+                                                                onRetryDelivery = model::retryDelivery,
+                                                                onDropQueued = { model.unqueueMessage(selectedThread.id, it, edit = false) },
                                                                 projectLabel =
                                                                     repository.projects
                                                                         .find {
@@ -1276,7 +1362,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                     )
                                                                         ({
                                                                             screen =
-                                                                                "history-search"
+                                                                                AppRoute.HistorySearch
                                                                         })
                                                                     else null,
                                                                 searchJump = searchJump,
@@ -1388,9 +1474,9 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
             CommandPalette(
                 listOf(
                     AppCommand("new", "New task", "Ctrl/Cmd+N", canOperate) { startNewTask() },
-                    AppCommand("chats", "Open chats") { screen = "workspace" },
+                    AppCommand("chats", "Open chats") { screen = AppRoute.Workspace },
                     AppCommand("tools", "Files, Git and pull requests", enabled = connected) {
-                        screen = "tools"
+                        screen = AppRoute.Tools
                     },
                     AppCommand(
                         "terminal",
@@ -1398,28 +1484,28 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                         enabled = selectedThread != null && "terminal:read" in repository.scopes,
                     ) {
                         terminalId = "term-1"
-                        screen = "terminal"
+                        screen = AppRoute.Terminal
                     },
                     AppCommand(
                         "browser",
                         "Open browser preview",
                         enabled = selectedThread != null && connected,
                     ) {
-                        screen = "browser"
+                        screen = AppRoute.Browser
                     },
                     AppCommand(
                         "device",
                         "Open device preview",
                         enabled = selectedThread != null && connected,
                     ) {
-                        screen = "device"
+                        screen = AppRoute.Device
                     },
                     AppCommand(
                         "history",
                         "Conversation history",
                         enabled = selectedThread != null,
                     ) {
-                        screen = "history"
+                        screen = AppRoute.History
                     },
                     AppCommand(
                         "search-history",
@@ -1429,7 +1515,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                 selectedThread != null &&
                                 "orchestration:read" in repository.scopes,
                     ) {
-                        screen = "history-search"
+                        screen = AppRoute.HistorySearch
                     },
                     AppCommand(
                         "stop",
@@ -1438,17 +1524,17 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                     ) {
                         selectedThread?.let { model.stopThread(it.id) }
                     },
-                    AppCommand("settings", "Open settings", "Ctrl/Cmd+,") { screen = "settings" },
-                    AppCommand("connect", "T3 Connect") { screen = "cloud" },
+                    AppCommand("settings", "Open settings", "Ctrl/Cmd+,") { screen = AppRoute.Settings },
+                    AppCommand("connect", "T3 Connect") { screen = AppRoute.Cloud },
                     AppCommand("notifications", "Notifications and widget") {
-                        screen = "notifications"
+                        screen = AppRoute.Notifications
                     },
                     AppCommand("usage", "Usage and subscription limits") {
-                        screen = "usage-details"
+                        screen = AppRoute.UsageDetails
                     },
-                    AppCommand("shares", "Shared drafts") { screen = "shares" },
+                    AppCommand("shares", "Shared drafts") { screen = AppRoute.Shares },
                     AppCommand("clone", "Clone or create a project", enabled = connected) {
-                        screen = "project-onboarding"
+                        screen = AppRoute.ProjectOnboarding
                     },
                 ),
                 onDismiss = { commandsVisible = false },
@@ -1456,489 +1542,6 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
     }
   }
     }
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun WorkspaceTaskComposer(
-    model: AppViewModel,
-    target: WorkspaceProjectRef?,
-    showEnvironment: Boolean,
-    source: WorkspaceEnvironmentShell?,
-    foregroundConnectionId: String?,
-    onConfigure: () -> Unit,
-    onAddContext: () -> Unit,
-) {
-    val app by model.state.collectAsStateWithLifecycle()
-    val foreground = target?.connectionId == foregroundConnectionId
-    val current by model.repository.state.collectAsStateWithLifecycle()
-    val project =
-        source?.projects?.find { it.id == target?.projectId }
-            ?: current.projects.find { foreground && it.id == target?.projectId }
-    val config = source?.serverConfig ?: current.serverConfig.takeIf { foreground }
-    val defaults = effectiveProjectDefaults(config, project)
-    val inherited = defaults.modelSelection?.let(::parseModelSelection)
-    val name =
-        current.providers
-            .find { foreground && it.instanceId == inherited?.instanceId }
-            ?.models
-            ?.find { it.slug == inherited?.model }
-            ?.name ?: inherited?.model ?: "Choose model"
-    val owner = app.connections.find { it.id == target?.connectionId }
-    val scopes = source?.scopes?.takeIf { it.isNotEmpty() } ?: owner?.scopes.orEmpty()
-    val draft = app.drafts["${target?.connectionId.orEmpty()}:new"] ?: ComposerDraft()
-    val canConfigure = target != null && "orchestration:operate" in scopes && !app.busy
-    TaskComposer(
-        draft,
-        onDraftChange = { text -> target?.let { model.updateWorkspaceDraft(it, text) } },
-        onSubmit = onConfigure,
-        onAttach = { if (foreground) model.attach(null, it) },
-        onRemoveAttachment = { if (foreground) model.removeAttachment(null, it) },
-        actionsEnabled =
-            foreground && canConfigure && current.connectionStatus == ConnectionStatus.Connected,
-        // Speaking only fills the saved draft; starting the task is gated by submitEnabled. So the
-        // mic works while connecting too, like typing does.
-        voiceEnabled = target != null,
-        attachmentRemovalEnabled = foreground && !app.busy,
-        submitEnabled = canConfigure && (draft.text.isNotBlank() || draft.attachments.isNotEmpty()),
-        busyLabel = app.busyLabel,
-        onCancelTransfer = model::cancelTransfer,
-        modelLabel = name,
-        modeLabel =
-            when (defaults.runtimeMode) {
-                "full-access" -> "Full access"
-                "auto" -> "Automatic"
-                "auto-accept-edits" -> "Auto-edit"
-                else -> "Ask first"
-            },
-        onModelOptions = onConfigure,
-        onModeOptions = onConfigure,
-        placeholder = "Describe a task for the agent…",
-        submitDescription = "Configure and start task",
-        textFieldTag = "new-task-quick-composer",
-        projectLabel =
-            listOfNotNull(project?.title, source?.label?.takeIf { showEnvironment })
-                .joinToString(" · ")
-                .ifEmpty { null },
-        voiceHint = "Tap to start a task  ·  hold to talk",
-        voiceTarget = "new task",
-        onAddContext = onAddContext.takeIf { foreground },
-        onRemoveContext = { if (foreground) model.removeComposerContext(null, it) },
-        enterBehavior = app.preferences.composerEnterBehavior,
-        onCopyContext = if (foreground) ({ model.copyComposerContext(null) }) else null,
-        onPasteContext = if (foreground) ({ model.pasteComposerContext(null) }) else null,
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun NewConversationScreen(
-    service: T3Repository,
-    connectionKey: String?,
-    repository: RepositoryState,
-    initialProjectId: String?,
-    draft: ComposerDraft,
-    busy: Boolean,
-    busyLabel: String?,
-    canOperate: Boolean,
-    onDraftChange: (String) -> Unit,
-    onCancelTransfer: () -> Unit,
-    onAttach: (Uri) -> Unit,
-    onRemoveAttachment: (String) -> Unit,
-    onAddContext: (String?) -> Unit,
-    onRemoveContext: (String) -> Unit,
-    enterBehavior: String,
-    onCopyContext: () -> Unit,
-    onPasteContext: () -> Unit,
-    onCreate: (String, ModelSelection, String, String, JsonObject) -> Unit,
-    onBack: () -> Unit,
-) {
-    var projectId by rememberSaveable { mutableStateOf(initialProjectId) }
-    val projects = repository.projects.filterNot { it.archived }
-    val project = projects.find { it.id == projectId } ?: projects.firstOrNull()
-    var instanceId by rememberSaveable(connectionKey, project?.id) { mutableStateOf<String?>(null) }
-    var modelSlug by rememberSaveable(connectionKey, project?.id) { mutableStateOf<String?>(null) }
-    var runtimeOverride by
-        rememberSaveable(connectionKey, project?.id) { mutableStateOf<String?>(null) }
-    var interactionMode by
-        rememberSaveable(connectionKey, project?.id) { mutableStateOf("default") }
-    var workspaceOverride by
-        rememberSaveable(connectionKey, project?.id) { mutableStateOf<String?>(null) }
-    var workspaceValueOverride by
-        rememberSaveable(connectionKey, project?.id) { mutableStateOf<String?>(null) }
-    var branch by rememberSaveable(connectionKey, project?.id) { mutableStateOf("") }
-    var projectFile by remember(connectionKey, project?.id) { mutableStateOf<JsonObject?>(null) }
-    var defaultsLoading by remember(connectionKey, project?.id) { mutableStateOf(false) }
-    var defaultsError by remember(connectionKey, project?.id) { mutableStateOf<String?>(null) }
-    LaunchedEffect(connectionKey, project?.id, repository.connectionStatus) {
-        val target = project ?: return@LaunchedEffect
-        if (
-            repository.connectionStatus != ConnectionStatus.Connected ||
-                "filesystem:read" !in repository.scopes
-        )
-            return@LaunchedEffect
-        defaultsLoading = true
-        defaultsError = null
-        try {
-            projectFile = ProjectDefaultsTools(service).projectFile(target)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            defaultsError = error.message ?: "Project defaults could not be read."
-        } finally {
-            defaultsLoading = false
-        }
-    }
-    val defaults = effectiveProjectDefaults(repository.serverConfig, project, projectFile)
-    val inheritedModel = defaults.modelSelection?.let(::parseModelSelection)
-    val defaultWorkspace =
-        resolvedNewTaskWorkspaceMode(
-            repository.serverConfig,
-            project,
-            repository.threads.any { it.projectId == project?.id },
-            projectFile,
-        )
-    val workspaceType =
-        workspaceOverride ?: if (defaultWorkspace == "worktree") "worktree" else "root"
-    val workspaceValue = workspaceValueOverride ?: if (workspaceType == "worktree") "HEAD" else ""
-    var showAdvanced by rememberSaveable { mutableStateOf(false) }
-    var projectOptionsOpen by remember { mutableStateOf(false) }
-    var menuOpen by remember { mutableStateOf(false) }
-    val allRuntimeModes =
-        listOf(
-            "approval-required" to "Ask for approval",
-            "auto-accept-edits" to "Automatically accept edits",
-            "auto" to "Automatic",
-            "full-access" to "Full access",
-        )
-    val ceiling =
-        repository.serverConfig
-            ?.obj("managedPolicy")
-            ?.obj("limits")
-            ?.nullableString("maxRuntimeMode")
-    val ceilingIndex = allRuntimeModes.indexOfFirst { it.first == ceiling }
-    val runtimeModes =
-        if (ceilingIndex >= 0) allRuntimeModes.take(ceilingIndex + 1) else allRuntimeModes
-    val runtimeMode =
-        runtimeOverride?.takeIf { mode -> runtimeModes.any { it.first == mode } }
-            ?: defaults.runtimeMode
-    val allowedModels = repository.serverConfig?.let { projectDefaultModelOptions(it, project?.id) }
-    val providers =
-        repository.providers
-            .filter { it.available }
-            .map { provider ->
-                provider.copy(
-                    models =
-                        provider.models.filter { model ->
-                            allowedModels == null ||
-                                allowedModels.any {
-                                    it.instanceId == provider.instanceId && it.model == model.slug
-                                }
-                        }
-                )
-            }
-            .filter { it.models.isNotEmpty() }
-    val provider =
-        providers.find { it.instanceId == (instanceId ?: inheritedModel?.instanceId) }
-            ?: providers.firstOrNull()
-    val selectedModel =
-        provider?.models?.find {
-            it.slug ==
-                (modelSlug
-                    ?: inheritedModel?.takeIf { it.instanceId == provider.instanceId }?.model)
-        } ?: provider?.models?.find { it.isDefault } ?: provider?.models?.firstOrNull()
-    var optionsOverride by
-        rememberSaveable(connectionKey, project?.id, provider?.instanceId, selectedModel?.slug) {
-            mutableStateOf<String?>(null)
-        }
-    val selectedOptions =
-        optionsOverride?.let { Json.parseToJsonElement(it) as JsonArray }
-            ?: inheritedModel
-                ?.takeIf {
-                    it.instanceId == provider?.instanceId && it.model == selectedModel?.slug
-                }
-                ?.options
-
-    val submit = {
-        if (project != null && provider != null && selectedModel != null)
-            onCreate(
-                project.id,
-                ModelSelection(provider.instanceId, selectedModel.slug, selectedOptions),
-                runtimeMode,
-                interactionMode,
-                buildJsonObject {
-                    put("type", workspaceType)
-                    if (workspaceType == "worktree") {
-                        put("baseRef", workspaceValue.trim())
-                        put("startFromOrigin", defaults.startFromOrigin)
-                        if (branch.isNotBlank()) put("branch", branch.trim())
-                    }
-                    if (workspaceType == "existing_worktree")
-                        put("worktreePath", workspaceValue.trim())
-                },
-            )
-    }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("New task") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.Outlined.Close, "Close new task") }
-                },
-                actions = {
-                    Box {
-                        IconButton(onClick = { menuOpen = true }) {
-                            Icon(Icons.Outlined.MoreHoriz, "New task options")
-                        }
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Task settings") },
-                                onClick = {
-                                    menuOpen = false
-                                    showAdvanced = true
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Clear message") },
-                                enabled = !busy && draft.text.isNotEmpty(),
-                                onClick = {
-                                    menuOpen = false
-                                    onDraftChange("")
-                                },
-                            )
-                        }
-                    }
-                },
-            )
-        },
-        bottomBar = {
-            TaskComposer(
-                enterBehavior = enterBehavior,
-                onCopyContext = onCopyContext,
-                onPasteContext = onPasteContext,
-                draft = draft,
-                onDraftChange = onDraftChange,
-                onSubmit = submit,
-                onAttach = onAttach,
-                onRemoveAttachment = onRemoveAttachment,
-                onAddContext = { onAddContext(project?.id) },
-                onRemoveContext = onRemoveContext,
-                modifier = Modifier.navigationBarsPadding().imePadding(),
-                actionsEnabled = canOperate && !busy,
-                attachmentRemovalEnabled = !busy,
-                submitEnabled =
-                    !busy &&
-                        canOperate &&
-                        project != null &&
-                        selectedModel != null &&
-                        (!defaultsLoading || workspaceOverride != null) &&
-                        (draft.text.isNotBlank() || draft.attachments.isNotEmpty()) &&
-                        (workspaceType == "root" || workspaceValue.isNotBlank()),
-                busyLabel = busyLabel,
-                onCancelTransfer = onCancelTransfer,
-                modelLabel = selectedModel?.name ?: "Choose model",
-                modeLabel = runtimeModes.first { it.first == runtimeMode }.second,
-                onModelOptions = { showAdvanced = !showAdvanced },
-                onModeOptions = { showAdvanced = !showAdvanced },
-                placeholder = "Describe a task for the agent…",
-                submitDescription = "Start task",
-                textFieldTag = "new-task-composer",
-                projectLabel = project?.title,
-                voiceHint = "Tap to start a task  ·  hold to talk",
-                voiceTarget = "new task",
-            )
-        },
-    ) { padding ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
-            Column(
-                Modifier.fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .heightIn(min = maxHeight)
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Bottom),
-            ) {
-                Text("What should the\nagent do?", style = MaterialTheme.typography.headlineLarge)
-                Text(
-                    "Give it a task. Pick up where you left off.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.weight(1f)) {
-                        FilterChip(
-                            selected = true,
-                            onClick = { projectOptionsOpen = true },
-                            label = {
-                                Text(
-                                    project?.title ?: "Choose project",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            trailingIcon = { Icon(Icons.Default.ExpandMore, null) },
-                        )
-                        DropdownMenu(
-                            expanded = projectOptionsOpen,
-                            onDismissRequest = { projectOptionsOpen = false },
-                        ) {
-                            projects.forEach { item ->
-                                DropdownMenuItem(
-                                    text = { Text(item.title) },
-                                    onClick = {
-                                        projectId = item.id
-                                        projectOptionsOpen = false
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    FilterChip(
-                        selected = workspaceType != "root",
-                        onClick = { showAdvanced = true },
-                        label = {
-                            Text(
-                                when (workspaceType) {
-                                    "worktree" -> "New worktree"
-                                    "existing_worktree" -> "Worktree"
-                                    else -> "Project folder"
-                                }
-                            )
-                        },
-                    )
-                }
-                TextButton(onClick = { showAdvanced = !showAdvanced }) {
-                    Text(if (showAdvanced) "Hide task settings" else "Task settings")
-                    Icon(Icons.Default.ExpandMore, null)
-                }
-                if (defaultsLoading)
-                    Text("Reading project defaults…", style = MaterialTheme.typography.bodySmall)
-                defaultsError?.let {
-                    Text(
-                        it,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                if (showAdvanced) {
-                    ChoiceField(
-                        "Provider",
-                        provider?.displayName ?: "No providers available",
-                        providers.map { it.instanceId to it.displayName },
-                    ) {
-                        instanceId = it
-                        modelSlug = null
-                    }
-                    ChoiceField(
-                        "Model",
-                        selectedModel?.name ?: "No models available",
-                        provider?.models.orEmpty().map { it.slug to it.name },
-                    ) {
-                        modelSlug = it
-                    }
-                    selectedModel?.let { model ->
-                        ModelOptionControls(model, selectedOptions, enabled = !busy && canOperate) {
-                            optionsOverride = (it ?: JsonArray(emptyList())).toString()
-                        }
-                    }
-                    ChoiceField(
-                        "Agent permissions",
-                        runtimeModes.first { it.first == runtimeMode }.second,
-                        runtimeModes,
-                    ) {
-                        runtimeOverride = it
-                    }
-                    ChoiceField(
-                        "Agent mode",
-                        if (interactionMode == "plan") "Plan" else "Build",
-                        listOf("default" to "Build", "plan" to "Plan"),
-                    ) {
-                        interactionMode = it
-                    }
-                    ChoiceField(
-                        "Workspace",
-                        when (workspaceType) {
-                            "worktree" -> "New worktree"
-                            "existing_worktree" -> "Existing worktree"
-                            else -> "Project folder"
-                        },
-                        listOf(
-                            "root" to "Project folder",
-                            "worktree" to "New worktree",
-                            "existing_worktree" to "Existing worktree",
-                        ),
-                    ) {
-                        workspaceOverride = it
-                        workspaceValueOverride = null
-                    }
-                    if (workspaceType != "root")
-                        OutlinedTextField(
-                            value = workspaceValue,
-                            onValueChange = { workspaceValueOverride = it },
-                            label = {
-                                Text(
-                                    if (workspaceType == "worktree") "Base branch or commit"
-                                    else "Worktree folder on the environment"
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                        )
-                    if (workspaceType == "worktree")
-                        OutlinedTextField(
-                            value = branch,
-                            onValueChange = { branch = it },
-                            label = { Text("New branch (optional)") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                        )
-                }
-                if (!canOperate)
-                    Text(
-                        "Reconnect with permission to run agents to start a conversation.",
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                if (providers.isEmpty())
-                    Text("Configure a provider in your environment before starting a conversation.")
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ChoiceField(
-    label: String,
-    value: String,
-    choices: List<Pair<String, String>>,
-    onSelect: (String) -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Box {
-            OutlinedButton(
-                onClick = { expanded = true },
-                enabled = choices.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(value, Modifier.weight(1f))
-                Icon(Icons.Default.ExpandMore, "Show options")
-            }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                choices.forEach { (id, name) ->
-                    DropdownMenuItem(
-                        text = { Text(name) },
-                        onClick = {
-                            onSelect(id)
-                            expanded = false
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
 
 /** What the desktop is called in the UI: its saved name, else its host name. */
 internal fun hostLabel(connection: SavedConnection): String =

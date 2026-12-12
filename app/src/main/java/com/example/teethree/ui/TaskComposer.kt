@@ -6,12 +6,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import com.example.teethree.data.ComposerDraft
 import com.example.teethree.data.composerEditableText
 import com.example.teethree.data.replaceComposerDraftText
+import kotlinx.coroutines.flow.drop
 
 @Composable
 internal fun TaskComposer(
@@ -87,35 +92,53 @@ internal fun TaskComposer(
     onPasteContext: (() -> Unit)? = null,
     projectLabel: String? = null,
     voiceHint: String = "Tap to talk  ·  hold for push-to-talk",
-    voiceTarget: String = "reply",
+    voiceTarget: VoiceTarget = VoiceTarget.Reply,
     voice: VoiceInput? = null,
     onVoiceResult: ((String, VoiceFinish) -> Unit)? = null,
     compactListening: Boolean = false,
     compactListeningLabel: String = "Listening…",
+    /** What the agent behind this composer is doing; listening overrides it. */
+    energy: EnergyMode = EnergyMode.Idle,
     /** Capture can stay on when other actions can't, e.g. while replies queue offline. */
     voiceEnabled: Boolean = actionsEnabled,
+    workspaceCommands: Boolean = false,
+    editorKey: String = textFieldTag,
+    readDraft: () -> ComposerDraft = { draft },
 ) {
     var focused by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val enter = remember { ComposerEnterHandler() }
-    val editableText = composerEditableText(draft.text, draft.context)
+    val editableText = remember(draft.text, draft.context) {
+        composerEditableText(draft.text, draft.context)
+    }
     val inputMode = LocalComposerInputMode.current
     val context = LocalContext.current
     val focus = remember { FocusRequester() }
     var focusWhenShown by remember { mutableStateOf(false) }
     val ownVoice = if (voice == null) rememberVoiceInput() else null
     val activeVoice = voice ?: ownVoice!!
+    val supervise = rememberUpdatedState(LocalSupervision.current)
+    val openProject = rememberUpdatedState(LocalProjectCommand.current)
     val latestDraft = rememberUpdatedState(draft)
     val latestSubmit = rememberUpdatedState(onSubmit)
     val latestSubmitEnabled = rememberUpdatedState(submitEnabled)
     val latestDraftChange = rememberUpdatedState(onDraftChange)
-    val latestVoiceResult = rememberUpdatedState(onVoiceResult)
     // The transcript joins whatever was typed, then sends; "Edit text" opens the keyboard on it
     // instead. Screens with approvals pass [onVoiceResult] to route short answers first.
     val beginVoice =
         rememberVoiceStarter(activeVoice) { text, finish ->
             if (text.isBlank() || isDiscardPhrase(text)) return@rememberVoiceStarter
-            val custom = latestVoiceResult.value
+            if (workspaceCommands && finish == VoiceFinish.Send) {
+                spokenProject(text)?.let {
+                    openProject.value(it)
+                    return@rememberVoiceStarter
+                }
+                supervisionCommand(text)?.let {
+                    supervise.value(it)
+                    return@rememberVoiceStarter
+                }
+            }
+            val custom = onVoiceResult
             if (custom != null) custom(text, finish)
             else {
                 val current = latestDraft.value
@@ -145,8 +168,13 @@ internal fun TaskComposer(
             focusWhenShown = false
         }
     }
+    val glowMode = if (activeVoice.listening) EnergyMode.Listening else energy
+    val glow = Modifier.agentGlow(glowMode) {
+        val levels = activeVoice.levels
+        if (levels.isEmpty()) 0f else levels.takeLast(3).average().toFloat()
+    }
     if (inputMode.voice && editable) {
-        Column(modifier.fillMaxWidth()) {
+        Column(modifier.then(glow).fillMaxWidth()) {
             VoiceDock(
                 voice = activeVoice,
                 onStartVoice = beginVoice,
@@ -194,52 +222,48 @@ internal fun TaskComposer(
         }
         return
     }
-    // The field owns its text and cursor. The draft it saves comes back a frame later (the dock is
-    // drawn by a shared host), and feeding that stale copy back in moved the cursor and scrambled
-    // fast typing. So the draft only replaces the text when it changed for another reason
-    // (dictation, sent and cleared, another chat), never when it is an echo of our own edit.
-    var field by remember { mutableStateOf(TextFieldValue(editableText, TextRange(editableText.length))) }
-    val echoes = remember { ArrayDeque<String>() }
-    if (editableText == field.text) echoes.clear()
-    else {
-        val echo = echoes.indexOf(editableText)
-        if (echo >= 0) repeat(echo) { echoes.removeFirst() }
-        else {
-            echoes.clear()
-            field = TextFieldValue(editableText, TextRange(editableText.length))
+    // Keep the IME's composition, selection and undo history local to this conversation.
+    // The floating dock can receive an older draft a frame after the next keystroke.
+    val field = remember(editorKey) {
+        val initial = readDraft()
+        TextFieldState(composerEditableText(initial.text, initial.context))
+    }
+    val currentDraft by rememberUpdatedState(readDraft)
+    LaunchedEffect(field) {
+        snapshotFlow { field.text.toString() }.drop(1).collect { text ->
+            val current = currentDraft()
+            if (text != composerEditableText(current.text, current.context)) {
+                latestDraftChange.value(replaceComposerDraftText(current, text))
+            }
         }
     }
-    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+    LaunchedEffect(field, editableText) {
+        if (field.text.toString() != editableText && currentDraft().text == draft.text) {
+            field.setTextAndPlaceCursorAtEnd(editableText)
+        }
+    }
+    Column(modifier.then(glow).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = Color.Transparent,
             contentColor = colors.onSurface,
-            border = BorderStroke(1.dp, if (focused) colors.primary else Color.Transparent),
-            modifier = Modifier.glass(RoundedCornerShape(24.dp)),
+            modifier = Modifier.agentPanel(24.dp),
         ) {
             Column {
                 AttachmentStrip(draft.attachments, attachmentRemovalEnabled, onRemoveAttachment)
                 ComposerContextStrip(draft.context, attachmentRemovalEnabled, onRemoveContext)
                 BasicTextField(
-                    value = field,
-                    onValueChange = { next ->
-                        val changed = next.text != field.text
-                        field = next
-                        if (changed) {
-                            echoes.addLast(next.text)
-                            if (echoes.size > 64) echoes.removeFirst()
-                            onDraftChange(replaceComposerDraftText(latestDraft.value, next.text))
-                        }
-                    },
+                    state = field,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        autoCorrectEnabled = true,
+                    ),
                     enabled = editable,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                     cursorBrush = SolidColor(colors.primary),
-                    minLines = 2,
-                    maxLines = 6,
+                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
                     modifier =
                         Modifier.fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)
-                            .heightIn(min = 44.dp)
                             .focusRequester(focus)
                             .onFocusChanged { focused = it.isFocused }
                             .onPreviewKeyEvent { event ->
@@ -262,8 +286,12 @@ internal fun TaskComposer(
                             }
                             .testTag(textFieldTag)
                             .semantics { contentDescription = "Message" },
-                    decorationBox = { input ->
-                        Box {
+                    decorator = { input ->
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)
+                                .heightIn(min = 32.dp)
+                        ) {
                             if (field.text.isEmpty()) {
                                 Text(
                                     placeholder,
@@ -282,7 +310,7 @@ internal fun TaskComposer(
                         onDraftChange(
                             replaceComposerDraftText(
                                 draft,
-                                listOf(field.text, it)
+                                listOf(field.text.toString(), it)
                                     .filter(String::isNotBlank)
                                     .joinToString(" "),
                             )
@@ -351,7 +379,10 @@ internal fun TaskComposer(
                             onClick = onSubmit,
                             enabled = submitEnabled,
                             modifier = Modifier.size(48.dp),
-                            shape = RoundedCornerShape(16.dp),
+                            colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
+                                containerColor = colors.onSurface, contentColor = colors.surface,
+                            ),
+                            shape = CircleShape,
                         ) {
                             Icon(Icons.Default.ArrowUpward, submitDescription, Modifier.size(20.dp))
                         }
@@ -386,7 +417,7 @@ private fun ComposerOption(
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = Color.Transparent,
         modifier = Modifier.semantics { contentDescription = description },
     ) {
         Row(
