@@ -24,7 +24,8 @@ class ActivityStepsTest {
                     item("b", "file_change", status = "failed"),
                     item("c", "file_search"),
                     item("m", "assistant"),
-                    item("d", "todo_list"),
+                    item("d", "web_search"),
+                    item("t", "todo_list"),
                 )
             )
         assertNull(steps[0])
@@ -32,6 +33,8 @@ class ActivityStepsTest {
         assertEquals(ActivityStep("a", first = false, count = 3, working = 1, failed = 1), steps[3])
         assertNull(steps[4])
         assertEquals(ActivityStep("d", first = true, count = 1, working = 0, failed = 0), steps[5])
+        // A to-do list is the turn's plan card, not a step.
+        assertNull(steps[6])
     }
 
     @Test

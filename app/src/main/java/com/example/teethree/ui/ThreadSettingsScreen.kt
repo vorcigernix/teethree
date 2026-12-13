@@ -213,7 +213,7 @@ fun ThreadSettingsScreen(
             TextButton(onClick = { confirmDelete = true }, enabled = canOperate) {
                 Text("Delete conversation", color = MaterialTheme.colorScheme.error)
             }
-            if (busy) Text("Saving…", style = MaterialTheme.typography.bodySmall)
+            if (busy) BusyLine("Saving…", style = MaterialTheme.typography.bodySmall)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
     }

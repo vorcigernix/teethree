@@ -1,5 +1,18 @@
 package com.example.teethree.ui
 
+import kotlinx.serialization.json.JsonObject
+import com.example.teethree.data.ConversationTools
+import com.example.teethree.data.bool
+import com.example.teethree.data.holdsReview
+import com.example.teethree.data.listedAncestorId
+import com.example.teethree.data.subagentRequests
+import com.example.teethree.data.withSubagentRequests
+import com.example.teethree.data.providerManagedChild
+import com.example.teethree.data.nullableString
+import com.example.teethree.data.threadIsListed
+import com.example.teethree.data.threadSnoozed
+import com.example.teethree.data.ThreadStatusTools
+import com.example.teethree.data.isWorking
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -177,10 +190,51 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
         reviewQueue = refs
         refs.firstOrNull()?.let(model::openWorkspaceThread)
     }
+    // Conversations that need you through a subagent or a side chat of theirs, each with the
+    // one to open from it.
+    val childRequests = remember(repository.threads) { subagentRequests(repository.threads) }
+    // The tasks as the chat list shows them, not every subagent's thread under them.
+    val listedThreads = remember(repository.threads) {
+        repository.threads.withSubagentRequests().filter { threadIsListed(it) && !it.archived }
+    }
+    fun childRequestLabel(childId: String) =
+        if (repository.threads.any { it.id == childId && it.lineage.bool("sideChat") }) "Side chat needs you"
+        else "Subagent needs you"
+    // A conversation that is on no list leads back to the one that handed it its work.
+    fun parentOf(thread: com.example.teethree.data.T3Thread): String? =
+        thread.lineage.nullableString("parentThreadId")?.takeIf { id ->
+            !threadIsListed(thread) && repository.threads.any { it.id == id }
+        }
+    fun openSubagent(parent: String, childId: String) {
+        scope.launch {
+            // A child that is not on the list yet comes with its family.
+            val failure =
+                try {
+                    ThreadStatusTools(model.repository).openThread(childId)
+                    null
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failed: Exception) {
+                    failed
+                }
+            val now = model.repository.state.value
+            when {
+                // You moved on while it loaded: stay where you are.
+                now.selectedThreadId != parent -> Unit
+                now.threads.any { it.id == childId } -> model.selectThread(childId)
+                else -> snackbar.showSnackbar(failure?.message ?: "That conversation is not available.")
+            }
+        }
+    }
     val reviewing = reviewQueue.firstOrNull()
+    // A subagent opened from the conversation under review is part of reviewing it.
+    val reviewedId = selectedThread?.let { listedAncestorId(it, repository.threads) }
     val onReviewThread = reviewing != null && reviewing.connectionId == app.activeConnectionId &&
-        reviewing.threadId == selectedThread?.id && screen == AppRoute.Workspace
-    LaunchedEffect(reviewing, onReviewThread, repository.pendingRequests, repository.threadLoading,
+        reviewing.threadId == reviewedId && screen == AppRoute.Workspace
+    // The review stays while the conversation still needs you, whichever of its pages is open.
+    val reviewWaits = reviewing != null && onReviewThread &&
+        holdsReview(reviewing.threadId, repository.pendingRequests.isNotEmpty(), listedThreads)
+    LaunchedEffect(reviewing, onReviewThread, reviewWaits, repository.threadLoading,
         repository.shellReady, connected, app.busy) {
         if (reviewing == null) return@LaunchedEffect
         if (!onReviewThread) {
@@ -189,7 +243,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
         }
         if (!connected || !repository.shellReady || repository.threadLoading || app.busy)
             return@LaunchedEffect
-        if (repository.pendingRequests.isNotEmpty()) reviewStarted = true
+        if (reviewWaits) reviewStarted = true
         else if (reviewStarted) {
             val waiting = workspaceSources.attentionQueue().toSet()
             val remaining = reviewQueue.drop(1).filter { it in waiting }
@@ -215,7 +269,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                 review(emptyList())
                 val queue = workspaceSources.attentionQueue()
                 val index = queue.indexOfFirst {
-                    it.connectionId == app.activeConnectionId && it.threadId == selectedThread?.id
+                    it.connectionId == app.activeConnectionId && it.threadId == reviewedId
                 }
                 val next = queue.getOrNull(index + 1) ?: queue.firstOrNull()?.takeIf { index > 0 }
                 if (next != null) model.openWorkspaceThread(next)
@@ -326,8 +380,11 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                         .filterKeys { it.startsWith("${app.activeConnectionId}:") }
                         .values
                         .sumOf { it.size } + app.pendingReplies.count { it.connectionId == app.activeConnectionId },
-                running = repository.threads.count { it.activeRunId != null },
-                waiting = repository.threads.count { it.needsAttention },
+                running = listedThreads.count { !it.needsAttention && it.isWorking() },
+                // As the list counts them: one you snoozed waits for its wake time, not for you.
+                waiting = java.time.Instant.now().let { now ->
+                    listedThreads.count { it.needsAttention && !threadSnoozed(it, now) }
+                },
                 error = repository.error,
             ),
             retry = model::retryNow,
@@ -440,7 +497,13 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                     draft = app.drafts[model.draftKey(tabletopThread.id)] ?: ComposerDraft(),
                     busy = app.busy,
                     canOperate = canOperate,
-                    onBack = { model.selectThread(null) },
+                    onBack = { model.selectThread(parentOf(tabletopThread)) },
+                    backToParent = parentOf(tabletopThread) != null,
+                    steersFollowUps = app.preferences.followUpBehavior == "steer",
+                    asking = childRequests[tabletopThread.id]?.let(::childRequestLabel),
+                    onOpenAsking = childRequests[tabletopThread.id]?.let { child ->
+                        { openSubagent(tabletopThread.id, child) }
+                    },
                     onKeyboard = {
                         tabletopDismissed = true
                         composerInputMode.onChange(false)
@@ -607,7 +670,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                             Modifier.fillMaxSize(),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            Text(
+                                            BusyLine(
                                                 "Opening your workspace…",
                                                 style = MaterialTheme.typography.bodyLarge,
                                             )
@@ -1099,6 +1162,12 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                             },
                                             detailPane = { showList ->
                                                 if (selectedThread != null) {
+                                                    // A subagent's conversation is on no list: back
+                                                    // leads to the one that handed it its work.
+                                                    val parentId = parentOf(selectedThread)
+                                                    BackHandler(enabled = parentId != null) {
+                                                        parentId?.let(model::selectThread)
+                                                    }
                                                     threadState.SaveableStateProvider(
                                                         "${app.activeConnectionId}:${selectedThread.id}"
                                                     ) {
@@ -1239,7 +1308,10 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                 canOperate = canOperate,
                                                                 connected = connected,
                                                                 error = repository.error,
-                                                                onBack = showList,
+                                                                onBack = {
+                                                                    if (parentId != null) model.selectThread(parentId) else showList()
+                                                                },
+                                                                backToParent = parentId != null,
                                                                 readDraft = {
                                                                     model.state.value.drafts[model.draftKey(selectedThread.id)]
                                                                         ?: ComposerDraft()
@@ -1318,6 +1390,40 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                 queueFailed = model.draftKey(selectedThread.id) in app.failedQueues,
                                                                 onRetryDelivery = model::retryDelivery,
                                                                 onDropQueued = { model.unqueueMessage(selectedThread.id, it, edit = false) },
+                                                                subagents = run {
+                                                                    // The run on screen: what earlier runs handed off is history.
+                                                                    val shownRun = selectedThread.activeRunId ?: selectedThread.latestRunId
+                                                                    remember(repository.subagents, repository.selectedThreadId, shownRun) {
+                                                                        if (repository.selectedThreadId == selectedThread.id)
+                                                                            subagentInfos(
+                                                                                repository.subagents.filterIsInstance<JsonObject>(),
+                                                                                shownRun,
+                                                                            )
+                                                                        else emptyList()
+                                                                    }
+                                                                },
+                                                                onOpenSubagent = { openSubagent(selectedThread.id, it) },
+                                                                loadDiff = { checkpointId ->
+                                                                    ConversationTools(model.repository)
+                                                                        .checkpointDiff(selectedThread.id, checkpointId)
+                                                                },
+                                                                reviewable =
+                                                                    remember(repository.history, selectedThread.id) {
+                                                                        repository.history
+                                                                            ?.takeIf { it.threadId == selectedThread.id }
+                                                                            ?.reviewable
+                                                                            ?.mapTo(hashSetOf()) { it.id }
+                                                                            .orEmpty()
+                                                                    },
+                                                                childWorking =
+                                                                    repository.runlessWork &&
+                                                                        repository.selectedThreadId == selectedThread.id &&
+                                                                        providerManagedChild(selectedThread),
+                                                                subagentAsking = childRequests[selectedThread.id],
+                                                                askingLabel =
+                                                                    childRequests[selectedThread.id]?.let(::childRequestLabel)
+                                                                        ?: "Subagent needs you",
+                                                                steersFollowUps = app.preferences.followUpBehavior == "steer",
                                                                 projectLabel =
                                                                     repository.projects
                                                                         .find {
@@ -1531,7 +1637,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                     AppCommand(
                         "stop",
                         "Stop current agent",
-                        enabled = canOperate && selectedThread?.activeRunId != null,
+                        enabled = canOperate && selectedThread?.isWorking() == true,
                     ) {
                         selectedThread?.let { model.stopThread(it.id) }
                     },

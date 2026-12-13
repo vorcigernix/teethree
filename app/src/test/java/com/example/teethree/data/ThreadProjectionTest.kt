@@ -188,6 +188,86 @@ class ThreadProjectionTest {
         assertEquals(listOf("Inherited"), projection.timeline().map(TimelineItem::text))
     }
 
+    @Test
+    fun turnItemsCarrySteeringRunsAndChangedFilesFromTheWire() {
+        fun user(intent: String) =
+            parseTimelineItem(
+                json("""{"id":"u","type":"user_message","messageId":"m","runId":"run-1","inputIntent":"$intent","text":"Hi"}"""),
+                "t:u",
+            )
+        assertTrue(user("steer").steer)
+        assertTrue(user("promoted_queued_to_steer").steer)
+        assertFalse(user("turn_start").steer)
+        assertFalse(user("queued_turn").steer)
+        assertEquals("run-1", user("steer").runId)
+
+        val checkpoint =
+            parseTimelineItem(
+                json(
+                    """{"id":"cp","type":"checkpoint","runId":"run-1","checkpointId":"c","files":[{"path":"src/math.ts","kind":"modified","additions":14,"deletions":2}],"filesTotal":{"count":240,"additions":900,"deletions":30}}"""
+                ),
+                "t:cp",
+            )
+        assertEquals(listOf(ChangedFile("src/math.ts", 14, 2)), checkpoint.files)
+        assertEquals(ChangedTotals(240, 900, 30), checkpoint.filesTotal)
+        assertEquals("c", checkpoint.checkpointId)
+        assertEquals(null, parseTimelineItem(json("""{"id":"cp","type":"checkpoint","files":[]}"""), "t:cp").filesTotal)
+
+        // An edit names its file and carries no diff; only some providers count its lines.
+        val bare =
+            parseTimelineItem(
+                json("""{"id":"e","type":"file_change","fileName":"src/math.ts","title":"edit","status":"completed"}"""),
+                "t:e",
+            )
+        assertEquals(listOf(ChangedFile("src/math.ts", null, null)), bare.files)
+        assertEquals("src/math.ts", bare.text)
+        assertEquals("edit", bare.title)
+        assertEquals(null, bare.checkpointId)
+        val counted =
+            parseTimelineItem(
+                json("""{"id":"e","type":"file_change","fileName":"src/math.ts","additions":3,"deletions":1}"""),
+                "t:e",
+            )
+        assertEquals(listOf(ChangedFile("src/math.ts", 3, 1)), counted.files)
+        // One patch, several files: the item is named after the first only.
+        val patch =
+            parseTimelineItem(
+                json(
+                    """{"id":"e","type":"file_change","fileName":"a.kt","changes":[{"operation":"update","path":"a.kt"},{"operation":"add","path":"b.kt"},{"operation":"update","path":"a.kt"}]}"""
+                ),
+                "t:e",
+            )
+        assertEquals(listOf(ChangedFile("a.kt"), ChangedFile("b.kt")), patch.files)
+
+        // A plan step is one line, even when the agent wrote it over two.
+        val plan =
+            parseTimelineItem(
+                json("""{"id":"p","type":"todo_list","steps":[{"status":"running","text":"Fix the parser\nNote: keep the old API"},{"status":"pending","text":"Ship"}]}"""),
+                "t:p",
+            )
+        assertEquals("running: Fix the parser Note: keep the old API\npending: Ship", plan.text)
+    }
+
+    @Test
+    fun aProvidersOwnSubagentSaysWhetherItIsWorkingThroughItsRunlessTurn() {
+        fun projection(nodes: String) =
+            ThreadProjection(
+                json("""{"runs":[],"attempts":[],"runtimeRequests":[],"turnItems":[],"visibleTurnItems":[],"nodes":$nodes}"""),
+                10,
+            )
+        // Such a conversation never has a run: its root turn without one carries the state.
+        val child = projection("""[{"id":"n","kind":"root_turn","runId":null,"status":"running"}]""")
+        assertTrue(child.runlessWorkActive())
+        child.applyEvent(event(11, "node.updated", """{"id":"n","kind":"root_turn","runId":null,"status":"completed"}"""))
+        assertFalse(child.runlessWorkActive())
+        // The newest such turn decides, and a node of an ordinary run says nothing here.
+        child.applyEvent(event(12, "node.updated", """{"id":"n2","kind":"root_turn","runId":null,"status":"waiting"}"""))
+        assertTrue(child.runlessWorkActive())
+        assertFalse(projection("""[{"id":"n","kind":"root_turn","runId":"run-1","status":"running"}]""").runlessWorkActive())
+        assertFalse(projection("""[{"id":"n","kind":"tool_call","runId":null,"status":"running"}]""").runlessWorkActive())
+        assertFalse(projection("[]").runlessWorkActive())
+    }
+
     private fun event(sequence: Int, type: String, payload: String): JsonObject =
         json(
             """{"kind":"event","sequence":$sequence,"event":{"type":"$type","payload":$payload}}"""

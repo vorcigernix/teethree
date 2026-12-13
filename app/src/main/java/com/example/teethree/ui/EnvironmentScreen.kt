@@ -243,7 +243,7 @@ fun EnvironmentScreen(
                     Text(it, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.error)
                 }
                 if (busy)
-                    Text(
+                    BusyLine(
                         "Updating from your environment…",
                         Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                         style = MaterialTheme.typography.labelLarge,
@@ -519,7 +519,7 @@ private fun ProviderAuthPanel(
                 style = MaterialTheme.typography.bodyLarge,
             )
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (busy) Text("Updating sign-in…", color = MaterialTheme.colorScheme.primary)
+            if (busy) BusyLine("Updating sign-in…", color = MaterialTheme.colorScheme.primary)
         }
         item { ProviderMaintenancePanel(repository, provider.id, onChanged) }
         if (!active) {

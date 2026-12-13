@@ -1,9 +1,13 @@
 package com.example.teethree.ui
 
+import com.example.teethree.data.subagentsRunning
+import com.example.teethree.data.isWorking
+import com.example.teethree.data.ownRunLive
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.CompositionLocalProvider
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,8 +43,6 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -98,6 +101,13 @@ internal fun TabletopChat(
     onStop: () -> Unit,
     onRespond: (String, String) -> Unit,
     onAttach: (Uri) -> Unit,
+    /** The follow-up setting: what you say while the agent runs steers that run, not queues. */
+    steersFollowUps: Boolean = false,
+    /** A subagent or side chat of this conversation waits on you: how to say so, and the way there. */
+    asking: String? = null,
+    onOpenAsking: (() -> Unit)? = null,
+    /** Back leads to the conversation this one works for, not to the list. */
+    backToParent: Boolean = false,
 ) {
     val editable = !thread.archived && !com.example.teethree.data.providerManagedChild(thread)
     val conversation =
@@ -137,7 +147,10 @@ internal fun TabletopChat(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to conversations")
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        if (backToParent) "Back to the parent conversation" else "Back to conversations",
+                    )
                 }
                 Text(
                     listOfNotNull(thread.title, projectLabel).joinToString("  ·  "),
@@ -150,7 +163,7 @@ internal fun TabletopChat(
             }
             SpokenReply(
                 speaking = conversation.speakingId != null,
-                working = thread.activeRunId != null,
+                working = thread.isWorking(),
                 reply = reply?.let { speechText(it.text) }.orEmpty(),
                 segment = lastSegment,
                 modifier = Modifier.weight(1f),
@@ -160,11 +173,13 @@ internal fun TabletopChat(
             Modifier.fillMaxWidth().height(fold).background(MaterialTheme.colorScheme.surfaceContainer)
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        BoxWithConstraints(
-            Modifier.fillMaxSize()
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .navigationBarsPadding()
-        ) {
+        // The lower half is the control surface: its live cards and the mic light it from one
+        // layer behind them.
+        val ambient = rememberAmbientStage()
+        CompositionLocalProvider(LocalAmbientStage provides ambient) {
+        Box(Modifier.fillMaxSize()) {
+        AmbientBackdrop(ambient, MaterialTheme.colorScheme.surfaceContainer, Modifier.matchParentSize())
+        BoxWithConstraints(Modifier.fillMaxSize().navigationBarsPadding()) {
             // A flip phone's half is too narrow for three columns: one card sits beside the mic.
             val wide = maxWidth >= 720.dp
             Row(
@@ -184,8 +199,15 @@ internal fun TabletopChat(
                         TabletopApproval(approval, canOperate && !busy, onRespond, sideCard)
                     !wide && voice.listening ->
                         HeardCard(lastSent, voice, conversation.handsFree, sideCard)
-                    thread.activeRunId != null ->
-                        TabletopRunCard(lastSegment, canOperate, onStop, sideCard)
+                    // The work is blocked on you, one conversation down: that comes before it.
+                    asking != null && onOpenAsking != null ->
+                        TabletopAskingCard(asking, onOpenAsking, sideCard)
+                    thread.isWorking() ->
+                        TabletopRunCard(
+                            lastSegment, thread.subagentsRunning(), thread.ownRunLive(),
+                            steers = steersFollowUps && thread.activeRunId != null,
+                            canOperate, onStop, sideCard,
+                        )
                     !wide -> HeardCard(lastSent, voice, conversation.handsFree, sideCard)
                     else -> TabletopContextCard(projectLabel, modelLabel, modeLabel, sideCard)
                 }
@@ -194,6 +216,7 @@ internal fun TabletopChat(
                     speaking = conversation.speakingId != null,
                     enabled = editable && canOperate,
                     compact = !wide,
+                    live = approval != null || thread.isWorking() || conversation.speakingId != null,
                     onStart = startVoice,
                     onPause = {
                         if (voice.listening) voice.cancel()
@@ -204,6 +227,8 @@ internal fun TabletopChat(
                 )
                 if (wide) HeardCard(lastSent, voice, conversation.handsFree, sideCard)
             }
+        }
+        }
         }
     }
 }
@@ -237,18 +262,13 @@ private fun SpokenReply(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (speaking) SpeakingWave(colors.primary, barWidth = 4.dp, maxHeight = 24.dp)
-                    else
-                        CircularProgressIndicator(
-                            Modifier.size(18.dp),
-                            color = colors.primary,
-                            strokeWidth = 2.dp,
-                        )
+                    if (speaking) SpeakingWave(barWidth = 4.dp, maxHeight = 24.dp)
+                    else AuroSpinner(size = 18.dp)
                     Text(
                         if (speaking) "Speaking" else "Working…",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = colors.primary,
+                        color = if (speaking) voiceInk() else workingInk(),
                     )
                 }
             // Long replies shrink to fit the half instead of scrolling out of reach.
@@ -276,12 +296,7 @@ private fun SpokenReply(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             when {
-                                working ->
-                                    CircularProgressIndicator(
-                                        Modifier.size(14.dp),
-                                        color = colors.primary,
-                                        strokeWidth = 1.5.dp,
-                                    )
+                                working -> AuroSpinner(size = 14.dp, strokeWidth = 1.5.dp)
                                 failed ->
                                     Icon(
                                         Icons.Outlined.ErrorOutline,
@@ -330,7 +345,7 @@ private fun TabletopApproval(
         request.options.sortedByDescending { it.decision == "accept" }.mapNotNull {
             approvalKeyword(it.decision)?.takeIf { _ -> it.warning == null }
         }
-    TabletopCard(colors.tertiaryContainer, colors.onTertiaryContainer, modifier) {
+    TabletopCard(modifier, resin = Auro.Rose) {
         Text(
             request.prompt.ifBlank { "Your approval is needed" },
             style = MaterialTheme.typography.headlineSmall,
@@ -346,8 +361,8 @@ private fun TabletopApproval(
                 onClick = { choose(option) },
                 enabled = enabled,
                 shape = CircleShape,
-                color = colors.tertiary,
-                contentColor = colors.onTertiary,
+                color = Color.White,
+                contentColor = ResinInk,
                 modifier = Modifier.fillMaxWidth().height(56.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -365,8 +380,8 @@ private fun TabletopApproval(
                     onClick = { choose(option) },
                     enabled = enabled,
                     shape = CircleShape,
-                    color = Color.Transparent,
-                    border = BorderStroke(1.dp, colors.tertiary),
+                    color = Color(0xA80B0C10),
+                    contentColor = Color.White,
                     modifier = Modifier.weight(1f).height(48.dp),
                 ) {
                     Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
@@ -406,33 +421,91 @@ private fun TabletopApproval(
 @Composable
 private fun TabletopRunCard(
     segment: List<TimelineItem>,
+    subagents: Int,
+    ownRun: Boolean,
+    /** What you say now reaches the run in progress, as against waiting for it to end. */
+    steers: Boolean,
     canOperate: Boolean,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    TabletopCard(colors.surfaceContainerLowest, colors.onSurface, modifier) {
+    val quiet = Color.White.copy(alpha = .78f)
+    TabletopCard(modifier, resin = Auro.Violet) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            CircularProgressIndicator(Modifier.size(18.dp), color = colors.primary, strokeWidth = 2.dp)
-            Text("Agent running", style = MaterialTheme.typography.headlineSmall)
+            AgentMark(24.dp, tint = Color(0xFF9FE9F5))
+            Text(
+                when {
+                    subagents == 1 -> "1 subagent running"
+                    subagents > 1 -> "$subagents subagents running"
+                    ownRun -> "Agent running"
+                    // Its own run is over; what it started is still going.
+                    else -> "Working in the background"
+                },
+                style = MaterialTheme.typography.headlineSmall,
+            )
         }
         if (segment.isNotEmpty())
             Text(
                 summaryLine(activitySummary(segment)),
                 style = MaterialTheme.typography.bodyLarge,
-                color = colors.onSurfaceVariant,
+                color = quiet,
             )
         Text(
-            "Talk to steer it. It hears you between steps.",
+            when {
+                steers -> "Talk to steer it. It hears you between steps."
+                ownRun -> "Talk to it. It hears you when this run ends."
+                // Its own run is over: there is nothing to steer, only a next turn to start.
+                else -> "Talk to it. What you say starts its next turn."
+            },
             style = MaterialTheme.typography.bodyLarge,
-            color = colors.onSurfaceVariant,
+            color = quiet,
         )
-        FilledTonalButton(onClick = onStop, enabled = canOperate) {
-            Icon(Icons.Default.Stop, null, Modifier.size(18.dp))
-            Text("Stop", Modifier.padding(start = 6.dp))
+        Surface(
+            onClick = onStop,
+            enabled = canOperate,
+            // A Stop that cannot be pressed has to look it.
+            modifier = Modifier.alpha(if (canOperate) 1f else DisabledAlpha),
+            shape = CircleShape,
+            color = Color(0xD008071A),
+            contentColor = Color.White,
+        ) {
+            Row(
+                Modifier.height(40.dp).padding(start = 12.dp, end = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Default.Stop, null, Modifier.size(18.dp))
+                Text("Stop", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+/** A subagent or a side chat of this conversation waits on you: the answer is given in its own chat. */
+@Composable
+private fun TabletopAskingCard(label: String, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    TabletopCard(modifier, resin = Auro.Rose) {
+        Text(label, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Medium)
+        Text(
+            "It has stopped on something only you can settle.",
+            style = MaterialTheme.typography.bodyLarge,
+            color = Color.White.copy(alpha = .78f),
+        )
+        Spacer(Modifier.height(4.dp))
+        Surface(
+            onClick = onOpen,
+            shape = CircleShape,
+            color = Color.White,
+            contentColor = ResinInk,
+            modifier = Modifier.fillMaxWidth().height(56.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text("Open it", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }
@@ -445,7 +518,7 @@ private fun TabletopContextCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    TabletopCard(colors.surfaceContainerLowest, colors.onSurface, modifier) {
+    TabletopCard(modifier) {
         Text("Ready when you are", style = MaterialTheme.typography.headlineSmall)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -460,14 +533,26 @@ private fun TabletopContextCard(
 
 @Composable
 private fun TabletopCard(
-    container: Color,
-    content: Color,
     modifier: Modifier = Modifier,
+    /** A card that carries a live action is resin, lights the half behind it, and reads in white. */
+    resin: AuroPalette? = null,
     body: @Composable ColumnScope.() -> Unit,
 ) {
+    if (resin != null) {
+        CompositionLocalProvider(LocalContentColor provides Color.White) {
+            Column(
+                modifier
+                    .auroFlow(resin, cornerRadius = 32.dp, bevel = 18.dp, ambient = AmbientGlow(.7f, reachX = 48.dp, reachY = 48.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                content = body,
+            )
+        }
+        return
+    }
     Surface(
-        color = container,
-        contentColor = content,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shape = RoundedCornerShape(32.dp),
         modifier = modifier,
     ) {
@@ -485,6 +570,8 @@ private fun MicColumn(
     speaking: Boolean,
     enabled: Boolean,
     compact: Boolean,
+    /** The agent is working, speaking or waiting on you: the mic's resin flows and glows. */
+    live: Boolean,
     onStart: (hold: Boolean) -> Unit,
     onPause: () -> Unit,
     onKeyboard: () -> Unit,
@@ -502,38 +589,31 @@ private fun MicColumn(
     ) {
         val pushToTalk = rememberPushToTalk(voice)
         Box(
-            Modifier.size(outer)
-                .releaseEndsHold(pushToTalk)
-                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f), CircleShape),
+            Modifier.size(outer).releaseEndsHold(pushToTalk),
             contentAlignment = Alignment.Center,
         ) {
-            if (voice.listening)
-                VoiceHeroButton(
-                    Icons.Default.GraphicEq,
-                    "Listening. Tap to send now",
-                    enabled = true,
-                    onTap = { voice.finish(VoiceFinish.Send) },
-                    buttonSize = button,
-                    haloSize = halo,
-                    corner = corner,
-                    iconSize = icon,
-                )
-            else
-                VoiceHeroButton(
-                    Icons.Default.Mic,
-                    "Talk to the agent",
-                    enabled = enabled,
-                    onTap = { onStart(false) },
-                    onHoldStart = {
+            // One button whose role changes with listening, so its resin and its light carry on
+            // rather than starting over each time a capture begins or ends.
+            val listening = voice.listening
+            VoiceHeroButton(
+                if (listening) Icons.Default.GraphicEq else Icons.Default.Mic,
+                if (listening) "Listening. Tap to send now" else "Talk to the agent",
+                enabled = listening || enabled,
+                onTap = { if (listening) voice.finish(VoiceFinish.Send) else onStart(false) },
+                onHoldStart =
+                    if (listening) null
+                    else ({
                         pushToTalk.begin()
                         onStart(true)
-                    },
-                    onHoldEnd = pushToTalk::release,
-                    buttonSize = button,
-                    haloSize = halo,
-                    corner = corner,
-                    iconSize = icon,
-                )
+                    }),
+                onHoldEnd = pushToTalk::release,
+                buttonSize = button,
+                haloSize = halo,
+                corner = corner,
+                iconSize = icon,
+                resin = true,
+                live = listening || live,
+            )
         }
         Text(
             when {
@@ -599,7 +679,7 @@ private fun HeardCard(
                     "Hearing now",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color = colors.primary,
+                    color = voiceInk(),
                 )
                 Text(
                     joinSpeech(voice.transcript, voice.partial).ifEmpty { "…" },
@@ -614,6 +694,7 @@ private fun HeardCard(
                     maxHeight = 30.dp,
                     minHeight = 6.dp,
                     color = colors.primary,
+                    ink = liveInk(),
                 )
             } else
                 Text(

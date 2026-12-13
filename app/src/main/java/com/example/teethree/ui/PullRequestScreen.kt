@@ -268,7 +268,7 @@ fun PullRequestScreen(
                     Tab(selected = tab == index, onClick = { tab = index }, text = { Text(label) })
                 }
             }
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (busy) AuroProgressLine(Modifier.fillMaxWidth())
             error?.let {
                 Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
             }
@@ -478,7 +478,7 @@ fun PullRequestScreen(
                                         color = MaterialTheme.colorScheme.error,
                                     )
                                 if (guideRun?.string("_tag") == "Running")
-                                    Text(
+                                    BusyLine(
                                         "A review guide is being generated. Refresh to check its progress."
                                     )
                                 if (
@@ -592,7 +592,7 @@ fun PullRequestScreen(
                                 "${files.count { viewed[it.path] == true }} of ${files.size} loaded files viewed${if (patch?.nextCursor != null) " · more files available" else ""}"
                             )
                         }
-                        if (patch == null) item { Text("Loading changes…") }
+                        if (patch == null) item { BusyLine("Loading changes…") }
                         val visibleFiles = files.filter { file ->
                             file.path.contains(fileQuery, ignoreCase = true) &&
                                 (!hideViewed || viewed[file.path] != true) &&

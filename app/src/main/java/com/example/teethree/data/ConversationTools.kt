@@ -35,10 +35,15 @@ data class ConversationCheckpoint(
     val capturedAt: String,
     val files: List<CheckpointFile>,
     val fileCount: Long,
+    /** How the run that saved it stands, when its record is known. */
+    val runStatus: String? = null,
 ) {
     val canRequestRestore: Boolean
         get() = status == null || status == "ready"
 }
+
+/** How a run can have ended for the desktop to still show what it changed. */
+private val ShownRunStatuses = setOf("completed", "interrupted", "cancelled")
 
 data class ConversationHistory(
     val threadId: String,
@@ -47,7 +52,17 @@ data class ConversationHistory(
     val queue: List<QueuedMessage> = emptyList(),
     val activeRunId: String? = null,
     val restoreFailure: String? = null,
-)
+) {
+    /**
+     * The checkpoints whose changes the desktop can show: saved and ready, by a run that ended,
+     * whether it completed or you stopped it. It refuses the rest, such as the checkpoint of a
+     * run that was rolled back or is still going.
+     */
+    val reviewable: List<ConversationCheckpoint>
+        get() = checkpoints.filter {
+            it.canRequestRestore && it.runStatus in ShownRunStatuses && (it.turnCount ?: 0) > 0
+        }
+}
 
 internal class ConversationHistoryReducer(
     private val threadId: String,
@@ -58,6 +73,15 @@ internal class ConversationHistoryReducer(
     private val messages =
         records(snapshot, "messages").filterValues { it.string("role") == "user" }.toMutableMap()
     private val checkpoints = records(snapshot, "checkpoints")
+    // Records from before the window, fetched once something needs them: history rows name a
+    // checkpoint, but not its turn or whether its changes can still be shown, and a checkpoint
+    // in the window can have been saved by a run that is not.
+    private val olderRuns = mutableMapOf<String, JsonObject>()
+    private val olderCheckpoints = mutableMapOf<String, JsonObject>()
+    private var recordsLoaded = false
+
+    /** A request for those records is on its way: one is enough. */
+    var recordsRequested = false
     private var restoreFailure =
         snapshot.obj("thread").obj("rollbackFailure").nullableString("message")
 
@@ -86,6 +110,45 @@ internal class ConversationHistoryReducer(
     }
 
     fun mergeHistory(page: JsonObject): Boolean = mergeRows(page.array("items"))
+
+    /**
+     * Something about a checkpoint is not known and has not been asked for: it is known only from
+     * a history row, or the run that saved it lies before the window, which leaves open whether
+     * its changes can be shown.
+     */
+    fun wantsRecords(): Boolean =
+        !recordsLoaded && !recordsRequested &&
+            checkpoints.values.any { checkpoint ->
+                !checkpoint.containsKey("status") ||
+                    checkpoint.nullableString("runId")?.let { it !in runs && it !in olderRuns } == true
+            }
+
+    /**
+     * Takes the thread's run and checkpoint records, to fill in what history rows leave out.
+     * What the snapshot or an event delivered stays as it is: it is at least as new.
+     */
+    fun mergeRecords(projection: JsonObject): Boolean {
+        recordsLoaded = true
+        recordsRequested = false
+        olderRuns += records(projection, "runs")
+        olderCheckpoints += records(projection, "checkpoints")
+        var changed = olderRuns.isNotEmpty()
+        for ((id, known) in checkpoints.toList()) {
+            val filled = filled(known)
+            if (filled !== known) {
+                checkpoints[id] = filled
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    /** A history row's checkpoint with its record's details; the record comes without the files. */
+    private fun filled(row: JsonObject): JsonObject {
+        if (row.containsKey("status")) return row
+        val record = olderCheckpoints[row.string("id")] ?: return row
+        return JsonObject(record + row.filterKeys { it == "files" || it == "filesTotal" })
+    }
 
     fun value(): ConversationHistory {
         val orderedRuns = runs.values.sortedBy { it.long("ordinal") }
@@ -127,6 +190,7 @@ internal class ConversationHistoryReducer(
             },
             checkpoints.values
                 .map { value ->
+                    val run = value.nullableString("runId")?.let { runs[it] ?: olderRuns[it] }
                     val files =
                         value.array("files").map { raw ->
                             raw.jsonObject.let {
@@ -143,11 +207,12 @@ internal class ConversationHistoryReducer(
                         value.nullableString("runId"),
                         if (value.containsKey("appRunOrdinal"))
                             value.nullableString("appRunOrdinal")?.toLongOrNull()
-                        else runs[value.string("runId")]?.nullableString("ordinal")?.toLongOrNull(),
+                        else run?.nullableString("ordinal")?.toLongOrNull(),
                         value.nullableString("status"),
                         value.string("capturedAt"),
                         files,
                         value.obj("filesTotal").long("count", files.size.toLong()),
+                        run?.nullableString("status"),
                     )
                 }
                 .sortedWith(
@@ -201,7 +266,7 @@ internal class ConversationHistoryReducer(
                         item["filesTotal"]?.let { put("filesTotal", it) }
                         put("capturedAt", item.string("updatedAt"))
                     }
-                    put(checkpoints, checkpoint)
+                    put(checkpoints, filled(checkpoint))
                 }
             }
             else -> false
@@ -235,23 +300,36 @@ class ConversationTools(private val repository: T3Repository) {
                     put("threadId", threadId)
                     put("fromTurnCount", turnCount - 1)
                     put("toTurnCount", turnCount)
+                    // Every changed line, as the file counts beside it count them: the desktop
+                    // leaves whitespace out unless asked, which hides a re-indented block.
+                    put("ignoreWhitespace", false)
                 },
+                // Whoever asks shows the failure where it was asked for.
+                publishError = false,
             )
             .jsonObject
             .string("diff")
     }
 
+    /** What one checkpoint saved: the changes of its own turn, as the card that names them counts them. */
+    suspend fun checkpointDiff(threadId: String, checkpointId: String): String {
+        val turn = selected(threadId).reviewable.firstOrNull { it.id == checkpointId }?.turnCount
+        return turnDiff(threadId, requireNotNull(turn) { "These changes are no longer available to review." })
+    }
+
     suspend fun fullDiff(threadId: String): String {
         val history = selected(threadId)
-        val last =
-            history.checkpoints.mapNotNull(ConversationCheckpoint::turnCount).maxOrNull() ?: 0L
+        // The newest turn the desktop will diff to; it rejects a range past it.
+        val last = history.reviewable.mapNotNull(ConversationCheckpoint::turnCount).maxOrNull() ?: 0L
         return repository
             .callTool(
                 "orchestration.getFullThreadDiff",
                 buildJsonObject {
                     put("threadId", threadId)
                     put("toTurnCount", last)
+                    put("ignoreWhitespace", false)
                 },
+                publishError = false,
             )
             .jsonObject
             .string("diff")

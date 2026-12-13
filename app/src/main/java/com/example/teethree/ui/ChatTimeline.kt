@@ -1,5 +1,11 @@
 package com.example.teethree.ui
 
+import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,8 +35,6 @@ import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -46,7 +50,6 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -59,12 +62,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -114,7 +119,16 @@ internal fun ChatTimeline(
     onLoadThrough: (String) -> Unit = { onLoadOlder() },
     speakingItemId: String? = null,
     onSkipSpeaking: () -> Unit = {},
-    collapseFinishedSteps: Boolean = false,
+    /** Whether the newest plan's current step is the agent working or the agent waiting on you. */
+    planLive: PlanLive = PlanLive.None,
+    /** Opens what a run's checkpoint saved. Offered on the cards whose checkpoint is in [reviewable]. */
+    onReviewChanges: ((TurnChanges) -> Unit)? = null,
+    /** The checkpoints the desktop can show the changes of. */
+    reviewable: Set<String> = emptySet(),
+    /** The checkpoint whose changes are being loaded right now. */
+    reviewing: String? = null,
+    /** The newest turn is still going, so what it changed is not final yet. */
+    turnRunning: Boolean = false,
     bottomPadding: Dp = 12.dp,
     footer: (@Composable () -> Unit)? = null,
 ) {
@@ -155,11 +169,16 @@ internal fun ChatTimeline(
                 .filterKeys { it != null }
                 .mapValues { (_, indices) -> activitySummary(indices.map(timeline::get)) }
         }
-    val collapsedSegments = remember { mutableStateMapOf<String, Boolean>() }
-    // A tap on a header wins; otherwise finished segments fold away in hands-free mode.
-    val segmentCollapsed: (ActivityStep) -> Boolean = {
-        collapsedSegments[it.segmentId] ?: (collapseFinishedSteps && it.working == 0)
-    }
+    val extras = remember(timeline, turnRunning) { turnExtras(timeline, turnRunning) }
+    // The thread reads as outcomes: a run of steps is one summary line until you open it. What
+    // the agent is doing this moment is in the dock, not here. The ones you opened stay open
+    // through a rotation and a visit to a subagent.
+    val openedSegments =
+        rememberSaveable(saver = listSaver(save = { it.toList() }, restore = { it.toMutableStateList() })) {
+            mutableStateListOf<String>()
+        }
+    // A step on its own is already one line, so it just shows.
+    val segmentCollapsed: (ActivityStep) -> Boolean = { it.count > 1 && it.segmentId !in openedSegments }
 
     DisposableEffect(list) {
         onDispose {
@@ -298,7 +317,7 @@ internal fun ChatTimeline(
             state = list,
             modifier = Modifier.fillMaxSize().testTag("chat-history"),
             contentPadding =
-                PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
+                PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = bottomPadding),
             // Spacing is applied per row so consecutive activity steps share one unbroken rail.
             verticalArrangement = Arrangement.Bottom,
         ) {
@@ -309,10 +328,9 @@ internal fun ChatTimeline(
                         enabled = !historyLoading,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            if (historyLoading) "Loading earlier messages…"
-                            else "Load earlier messages"
-                        )
+                        if (historyLoading)
+                            BusyLine("Loading earlier messages…", style = MaterialTheme.typography.labelLarge)
+                        else Text("Load earlier messages")
                     }
                 }
             itemsIndexed(timeline, key = { _, it -> it.id }, contentType = { _, it -> it.type }) {
@@ -323,6 +341,14 @@ internal fun ChatTimeline(
                         MarkdownFind(focusedQuery, focusedOccurrence)
                     else null
                 val step = steps[index]
+                // A to-do list is drawn as the turn's plan card, under the message that opened
+                // the turn, and a checkpoint as the files-changed card under its reply; in place
+                // they take no room.
+                if (item.isDrawnElsewhere(extras)) {
+                    // A search hit in one of them has no row to scroll to: settle on the item.
+                    if (find != null) LaunchedEffect(item.id) { jumpPlacement = item.id to null }
+                    return@itemsIndexed
+                }
                 val topGap =
                     when {
                         index == 0 && !hasOlderMessages -> 0.dp
@@ -338,12 +364,22 @@ internal fun ChatTimeline(
                     step = step,
                     segmentCollapsed = step != null && segmentCollapsed(step),
                     onToggleSegment = {
-                        step?.let { collapsedSegments[it.segmentId] = !segmentCollapsed(it) }
+                        step?.let { if (!openedSegments.remove(it.segmentId)) openedSegments.add(it.segmentId) }
                     },
                     segmentSummary = step?.let { summaries[it.segmentId] }.orEmpty(),
                     topGap = topGap,
                     readingAloud = item.id == speakingItemId,
                     onSkipReading = onSkipSpeaking,
+                    plan = extras.plans[item.id],
+                    planLive = if (item.id == extras.lastPlanAnchor) planLive else PlanLive.None,
+                    changes = extras.changes[item.id],
+                    onReviewChanges =
+                        extras.changes[item.id]?.let { changes ->
+                            // Without a checkpoint the desktop can show, there is no diff that
+                            // is this card's: not a stopped run's, not one outside a repository.
+                            onReviewChanges?.takeIf { changes.checkpointId in reviewable }?.let { { it(changes) } }
+                        },
+                    reviewing = reviewing != null && extras.changes[item.id]?.checkpointId == reviewing,
                 ) { top ->
                     jumpPlacement = item.id to top
                 }
@@ -354,11 +390,15 @@ internal fun ChatTimeline(
             }
         }
         if (timeline.isEmpty() && footer == null) {
-            Text(
-                if (loading) "Loading messages…" else "Messages will appear here.",
-                Modifier.align(Alignment.Center),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // With the link down nothing is loading yet, so the words stand without the ring.
+            if (loading && LocalLink.current?.phase?.offline != true)
+                BusyLine("Loading messages…", Modifier.align(Alignment.Center))
+            else
+                Text(
+                    if (loading) "Loading messages…" else "Messages will appear here.",
+                    Modifier.align(Alignment.Center),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
         }
         if (restoring)
             Surface(
@@ -366,10 +406,11 @@ internal fun ChatTimeline(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 shape = MaterialTheme.shapes.medium,
             ) {
-                Text(
+                BusyLine(
                     "Restoring reading position…",
                     Modifier.padding(12.dp),
                     style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             }
         if (pendingJump != null)
@@ -379,10 +420,11 @@ internal fun ChatTimeline(
                 shape = MaterialTheme.shapes.medium,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
+                    BusyLine(
                         "Opening search result…",
                         Modifier.padding(12.dp),
                         style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     TextButton(
                         onClick = {
@@ -467,6 +509,11 @@ private fun TimelineRow(
     readingAloud: Boolean = false,
     onSkipReading: () -> Unit = {},
     segmentSummary: List<String> = emptyList(),
+    plan: TimelineItem? = null,
+    planLive: PlanLive = PlanLive.None,
+    changes: TurnChanges? = null,
+    onReviewChanges: (() -> Unit)? = null,
+    reviewing: Boolean = false,
     onFindPosition: (Float?) -> Unit = {},
 ) {
     val user = item.type == "user"
@@ -547,6 +594,17 @@ private fun TimelineRow(
                         )
                     }
                 }
+            // What the turn set out to do sits under the request; what it changed, under the reply.
+            if (user && plan != null)
+                PlanCard(planSteps(plan), planLive, Modifier.padding(top = TimelineBlockGap))
+            if (!user && changes != null && !item.streaming)
+                ChangesCard(changes, onReviewChanges, Modifier.padding(top = TimelineBlockGap), opening = reviewing)
+        } else if (item.type == "todo_list") {
+            // The turn's opening message is not loaded, so the plan stands where the list was.
+            if (plan != null) PlanCard(planSteps(plan), planLive)
+        } else if (item.type == "checkpoint") {
+            // The run ended without a reply, so its changes stand where it was saved.
+            if (changes != null) ChangesCard(changes, onReviewChanges, opening = reviewing)
         } else {
             val segment = step ?: ActivityStep(item.id, first = true, count = 1, working = 0, failed = 0)
             if (segment.first && segment.count > 1)
@@ -566,6 +624,10 @@ private fun TimelineRow(
                     modifier = findModifier,
                     reportPosition = reportPosition,
                 )
+            // A run that failed before it replied or was saved: its changes stand under its
+            // last step, whether or not the steps are folded away.
+            if (changes != null)
+                ChangesCard(changes, onReviewChanges, Modifier.padding(top = TimelineBlockGap), opening = reviewing)
         }
         if (item.mcpApp != null) {
             if (renderMcpApp != null) renderMcpApp(item)
@@ -594,24 +656,34 @@ internal fun activitySteps(timeline: List<TimelineItem>): List<ActivityStep?> {
     val result = arrayOfNulls<ActivityStep>(timeline.size)
     var start = 0
     while (start < timeline.size) {
-        if (timeline[start].isConversationMessage()) {
+        if (timeline[start].endsRun()) {
             start++
             continue
         }
         var end = start
-        while (end < timeline.size && !timeline[end].isConversationMessage()) end++
-        val run = timeline.subList(start, end)
-        val working = run.count { it.stepState() == StepState.Working }
-        val failed = run.count { it.stepState() == StepState.Failed }
-        for (index in start until end)
+        while (end < timeline.size && !timeline[end].endsRun()) end++
+        // A to-do list is the turn's plan and a checkpoint its changes: both are drawn as cards
+        // and count for nothing here.
+        val run = (start until end).filter { timeline[it].type !in CardTypes }
+        val working = run.count { timeline[it].stepState() == StepState.Working }
+        val failed = run.count { timeline[it].stepState() == StepState.Failed }
+        run.forEach { index ->
             result[index] =
-                ActivityStep(timeline[start].id, index == start, run.size, working, failed)
+                ActivityStep(timeline[run.first()].id, index == run.first(), run.size, working, failed)
+        }
         start = end
     }
     return result.asList()
 }
 
-private fun TimelineItem.isConversationMessage() = type == "user" || type == "assistant"
+// A proposed plan is something you are asked to read, so like a message it never folds into a
+// run of steps.
+private fun TimelineItem.endsRun() = type == "user" || type == "assistant" || type == "plan"
+
+private val CardTypes = setOf("todo_list", "checkpoint")
+
+private fun TimelineItem.isDrawnElsewhere(extras: TurnExtras) =
+    (type == "checkpoint" && extras.changes[id] == null) || (type == "todo_list" && extras.plans[id] == null)
 
 internal enum class StepState {
     Working,
@@ -767,6 +839,7 @@ private fun ActivitySegmentHeader(
                 "${segment.failed} failed".takeIf { segment.failed > 0 },
             )
             .joinToString(" · ")
+    val colors = MaterialTheme.colorScheme
     Row(
         Modifier.padding(bottom = 2.dp)
             .clip(RoundedCornerShape(8.dp))
@@ -779,40 +852,22 @@ private fun ActivitySegmentHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Collapsed, the segment's outcome leads, so the line reads on its own.
-        if (collapsed)
-            when {
-                segment.working > 0 ->
-                    CircularProgressIndicator(
-                        Modifier.size(14.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        strokeWidth = 1.5.dp,
-                    )
-                segment.failed > 0 ->
-                    Icon(
-                        Icons.Outlined.ErrorOutline,
-                        null,
-                        Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.error,
-                    )
-                else ->
-                    Icon(
-                        Icons.Outlined.CheckCircle,
-                        null,
-                        Modifier.size(18.dp),
-                        tint = T3Colors.success,
-                    )
-            }
-        Text(
-            label,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        // The mark says how the run went: still going, failed, something was run to the end, or
+        // only looked at and edited.
+        when {
+            segment.working > 0 -> AuroSpinner(size = 14.dp, strokeWidth = 1.5.dp)
+            segment.failed > 0 -> Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(18.dp), tint = colors.error)
+            summary.any { it.startsWith("Ran") } ->
+                Icon(Icons.Outlined.CheckCircle, null, Modifier.size(18.dp), tint = T3Colors.success)
+            else -> Icon(Icons.Outlined.FolderOpen, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+        }
+        Text(label, fontSize = 13.sp, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false))
         Icon(
-            if (collapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+            if (collapsed) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
             null,
-            Modifier.size(16.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            Modifier.size(18.dp),
+            tint = colors.outline,
         )
     }
 }
@@ -828,9 +883,18 @@ private fun ActivityStepRow(
 ) {
     val state = item.stepState()
     val (verb, target) = remember(item.type, item.title, item.text) { stepLabel(item) }
-    val accent =
-        if (state == StepState.Working) MaterialTheme.colorScheme.primary
-        else MaterialTheme.colorScheme.onSurfaceVariant
+    // A running step is lit in the colour of work in progress; the light leaves when it settles.
+    val working = workingInk()
+    val accent by animateColorAsState(
+        if (state == StepState.Working) working else MaterialTheme.colorScheme.onSurfaceVariant,
+        tween(450),
+        label = "step-accent",
+    )
+    val verbInk by animateColorAsState(
+        if (state == StepState.Working) working else MaterialTheme.colorScheme.onSurface,
+        tween(450),
+        label = "step-verb",
+    )
     val rail = MaterialTheme.colorScheme.outlineVariant
     Column(
         Modifier.fillMaxWidth()
@@ -863,9 +927,7 @@ private fun ActivityStepRow(
                     verb,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color =
-                        if (state == StepState.Working) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurface,
+                    color = verbInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -925,11 +987,7 @@ private fun StepStatus(state: StepState, status: String) {
                 Modifier.size(16.dp).semantics { contentDescription = label.ifBlank { "running" } },
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(
-                    Modifier.size(13.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    strokeWidth = 1.5.dp,
-                )
+                AuroSpinner(size = 13.dp, strokeWidth = 1.5.dp)
             }
         StepState.Other ->
             if (label.isNotBlank())

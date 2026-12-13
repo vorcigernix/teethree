@@ -82,7 +82,7 @@ internal fun TaskComposer(
     modeLabel: String = "Ask first",
     onModelOptions: (() -> Unit)? = null,
     onModeOptions: (() -> Unit)? = null,
-    placeholder: String = "Reply, or steer the agent…",
+    placeholder: String = "Reply to the agent…",
     submitDescription: String = "Send message",
     textFieldTag: String = "chat-composer",
     onAddContext: (() -> Unit)? = null,
@@ -91,14 +91,17 @@ internal fun TaskComposer(
     onCopyContext: (() -> Unit)? = null,
     onPasteContext: (() -> Unit)? = null,
     projectLabel: String? = null,
-    voiceHint: String = "Tap to talk  ·  hold for push-to-talk",
     voiceTarget: VoiceTarget = VoiceTarget.Reply,
     voice: VoiceInput? = null,
     onVoiceResult: ((String, VoiceFinish) -> Unit)? = null,
     compactListening: Boolean = false,
     compactListeningLabel: String = "Listening…",
-    /** What the agent behind this composer is doing; listening overrides it. */
+    /** What the agent behind this composer is doing: it lights the talk orb, or the keyboard composer. */
     energy: EnergyMode = EnergyMode.Idle,
+    /** What the agent is doing right now, with Stop: the voice sheet leads with it. */
+    liveStep: (@Composable () -> Unit)? = null,
+    /** One line under the sheet's controls while it carries a live step. */
+    liveHint: String? = null,
     /** Capture can stay on when other actions can't, e.g. while replies queue offline. */
     voiceEnabled: Boolean = actionsEnabled,
     workspaceCommands: Boolean = false,
@@ -173,19 +176,14 @@ internal fun TaskComposer(
             focusWhenShown = false
         }
     }
-    val glowMode = if (activeVoice.listening) EnergyMode.Listening else energy
-    val glow = Modifier.agentGlow(glowMode) {
-        val levels = activeVoice.levels
-        if (levels.isEmpty()) 0f else levels.takeLast(3).average().toFloat()
-    }
     if (inputMode.voice && editable && takeover != null && !activeVoice.listening) {
-        Column(modifier.then(glow).fillMaxWidth()) {
+        Column(modifier.fillMaxWidth()) {
             takeover(if (activeVoice.available && voiceEnabled) ({ beginVoice(false) }) else null)
         }
         return
     }
     if (inputMode.voice && editable) {
-        Column(modifier.then(glow).fillMaxWidth()) {
+        Column(modifier.fillMaxWidth()) {
             VoiceDock(
                 voice = activeVoice,
                 onStartVoice = beginVoice,
@@ -214,7 +212,6 @@ internal fun TaskComposer(
                             onModeOptions?.takeIf { actionsEnabled },
                         ),
                     ),
-                hint = voiceHint,
                 target = voiceTarget,
                 draftPreview = editableText,
                 onSend = onSubmit,
@@ -223,6 +220,9 @@ internal fun TaskComposer(
                 compactListening = compactListening,
                 compactLabel = compactListeningLabel,
                 live = energy != EnergyMode.Idle,
+                hasTopContent = draft.attachments.isNotEmpty() || draft.context != null,
+                liveStep = liveStep,
+                liveHint = liveHint,
                 topContent = {
                     AttachmentStrip(draft.attachments, attachmentRemovalEnabled, onRemoveAttachment)
                     ComposerContextStrip(draft.context, attachmentRemovalEnabled, onRemoveContext)
@@ -254,12 +254,20 @@ internal fun TaskComposer(
             field.setTextAndPlaceCursorAtEnd(editableText)
         }
     }
-    Column(modifier.then(glow).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = Color.Transparent,
             contentColor = colors.onSurface,
-            modifier = Modifier.agentPanel(24.dp),
+            // In voice mode the talk orb and the sheets carry the agent's light. The keyboard
+            // composer is not resin, so while the agent works or waits it throws that light itself.
+            modifier = Modifier
+                .ambientLight(
+                    if (energy == EnergyMode.NeedsYou) Auro.RoseGlow else Auro.VioletGlow,
+                    AmbientGlow(.5f, reachX = 56.dp, reachY = 88.dp).takeIf { energy != EnergyMode.Idle },
+                    cornerRadius = 24.dp,
+                )
+                .agentPanel(24.dp),
         ) {
             Column {
                 AttachmentStrip(draft.attachments, attachmentRemovalEnabled, onRemoveAttachment)
@@ -412,7 +420,11 @@ private fun TransferRow(label: String, onCancel: () -> Unit, modifier: Modifier 
         modifier.fillMaxWidth().padding(start = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+        // A transfer is under way right now, so it carries the thread of light.
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(label, style = MaterialTheme.typography.labelMedium)
+            AuroProgressLine(Modifier.fillMaxWidth())
+        }
         TextButton(onClick = onCancel) { Text("Cancel") }
     }
 }

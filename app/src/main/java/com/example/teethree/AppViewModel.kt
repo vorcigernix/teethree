@@ -26,6 +26,7 @@ import com.example.teethree.data.ComposerContextSelection
 import com.example.teethree.data.ComposerDraft
 import com.example.teethree.data.ConnectionStatus
 import com.example.teethree.data.RuntimeRequest
+import com.example.teethree.data.threadIsListed
 import com.example.teethree.data.ContextClipboardImporter
 import com.example.teethree.data.EnvironmentTools
 import com.example.teethree.data.IncomingShareImporter
@@ -243,7 +244,8 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
                 .map { st ->
                     if (st.connectionStatus == ConnectionStatus.Connected && st.shellReady &&
                         "orchestration:operate" in st.scopes)
-                        st.threads.filter { it.needsAttention && !it.archived }
+                        // Only what a list shows: a subagent's request is answered in its own chat.
+                        st.threads.filter { it.needsAttention && !it.archived && threadIsListed(it) }
                             .associate { it.id to it.updatedAt }
                     else emptyMap()
                 }

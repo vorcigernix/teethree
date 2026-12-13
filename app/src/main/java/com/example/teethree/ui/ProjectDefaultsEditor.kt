@@ -189,7 +189,7 @@ fun ProjectDefaultsEditor(repository: T3Repository, projectId: String?) {
                 Text("Import missing actions from t3.json")
             }
         }
-        if (busy) Text("Saving…", style = MaterialTheme.typography.bodySmall)
+        if (busy) BusyLine("Saving…", style = MaterialTheme.typography.bodySmall)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
     editing?.let { original ->

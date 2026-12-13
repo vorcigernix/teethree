@@ -130,6 +130,6 @@ internal fun PreviewStream(
         )
     else
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(error ?: "Connecting to preview…")
+            error?.let { Text(it) } ?: BusyLine("Connecting to preview…")
         }
 }

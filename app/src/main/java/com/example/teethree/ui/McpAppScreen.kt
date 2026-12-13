@@ -575,7 +575,7 @@ private fun McpAppSurface(
                     ) {
                         Text("Reload app")
                     }
-                else Text("Loading app…", Modifier.padding(24.dp))
+                else BusyLine("Loading app…", Modifier.padding(24.dp))
         }
     }
     if (displayMode == "fullscreen")

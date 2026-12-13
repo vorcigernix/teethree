@@ -54,7 +54,20 @@ internal class ThreadProjection(
         snapshot.array("runs").filterIsInstance<JsonObject>().associateByTo(linkedMapOf()) {
             it.string("id")
         }
+    private val nodes =
+        snapshot.array("nodes").filterIsInstance<JsonObject>().associateByTo(linkedMapOf()) {
+            it.string("id")
+        }
     private var cachedTimeline: List<TimelineItem>? = null
+
+    /**
+     * A provider's built-in subagent has a conversation but never a run of its own: its work is
+     * a root turn without one, whose status says whether it is still going.
+     */
+    fun runlessWorkActive(): Boolean =
+        nodes.values
+            .lastOrNull { it.string("kind") == "root_turn" && it.nullableString("runId") == null }
+            ?.let { activeSubagent(it.string("status")) } == true
 
     fun subagents(): JsonArray =
         currentTurnSubagents(
@@ -68,8 +81,9 @@ internal class ThreadProjection(
         sequence = nextSequence
         val event = frame.obj("event")
         val payload = event.obj("payload")
-        if (event.string("type") != "subagent.updated") cachedTimeline = null
+        if (event.string("type") !in setOf("subagent.updated", "node.updated")) cachedTimeline = null
         when (event.string("type")) {
+            "node.updated" -> payload.string("id").takeIf(String::isNotBlank)?.let { nodes[it] = payload }
             "run.created",
             "run.updated" -> {
                 runs[payload.string("id")] = payload.string("status")
@@ -269,8 +283,11 @@ internal fun parseTimelineItem(item: JsonObject, stableId: String): TimelineItem
                     .filter(String::isNotBlank)
                     .joinToString("\n")
             "todo_list" ->
+                // One line per step: a step that itself runs over several lines is still one.
                 item.array("steps").joinToString("\n") { raw ->
-                    raw.jsonObject.let { "${it.string("status")}: ${it.string("text")}" }
+                    raw.jsonObject.let {
+                        "${it.string("status")}: ${it.string("text").replace(Regex("\\s*\\R\\s*"), " ")}"
+                    }
                 }
             "approval_request" -> item.string("prompt").ifBlank { item.string("reason") }
             "user_input_request" ->
@@ -322,6 +339,45 @@ internal fun parseTimelineItem(item: JsonObject, stableId: String): TimelineItem
             if (type in setOf("user_message", "assistant_message")) item.nullableString("messageId")
             else item.nullableString("id"),
         context = item["context"] as? JsonObject,
+        steer =
+            type == "user_message" &&
+                item.string("inputIntent") in setOf("steer", "promoted_queued_to_steer"),
+        files =
+            when (type) {
+                "checkpoint" ->
+                    item.array("files").mapNotNull { raw ->
+                        val file = raw as? JsonObject ?: return@mapNotNull null
+                        file.nullableString("path")?.takeIf(String::isNotBlank)?.let {
+                            ChangedFile(it, file.long("additions").toInt(), file.long("deletions").toInt())
+                        }
+                    }
+                "file_change" -> {
+                    // One patch can touch several files; the item is named after the first.
+                    val patched =
+                        item.array("changes")
+                            .mapNotNull { (it as? JsonObject)?.nullableString("path")?.takeIf(String::isNotBlank) }
+                            .distinct()
+                    if (patched.size > 1) patched.map { ChangedFile(it) }
+                    else
+                        item.nullableString("fileName")?.takeIf(String::isNotBlank)?.let { path ->
+                            listOf(
+                                ChangedFile(
+                                    path,
+                                    // Only some providers count the lines of a single change.
+                                    item["additions"]?.let { item.long("additions").toInt() },
+                                    item["deletions"]?.let { item.long("deletions").toInt() },
+                                )
+                            )
+                        } ?: emptyList()
+                }
+                else -> emptyList()
+            },
+        filesTotal =
+            (item["filesTotal"] as? JsonObject)?.takeIf { type == "checkpoint" }?.let {
+                ChangedTotals(it.long("count").toInt(), it.long("additions").toInt(), it.long("deletions").toInt())
+            },
+        runId = item.nullableString("runId"),
+        checkpointId = item.nullableString("checkpointId").takeIf { type == "checkpoint" },
     )
 }
 

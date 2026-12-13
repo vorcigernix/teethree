@@ -298,7 +298,7 @@ fun ToolsScreen(
                         color = MaterialTheme.colorScheme.error,
                     )
                 if (busy)
-                    Text(
+                    BusyLine(
                         "Loading from your environment…",
                         Modifier.padding(horizontal = 20.dp, vertical = 8.dp).semantics {
                             liveRegion = LiveRegionMode.Polite

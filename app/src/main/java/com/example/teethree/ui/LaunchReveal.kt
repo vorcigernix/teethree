@@ -3,29 +3,14 @@ package com.example.teethree.ui
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.keyframes
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.LinearWavyProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,21 +19,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
 /*
  * Launch → reveal. Opening the app paints the saved screen first, as real UI. Loading indicators
  * only join after [IndicatorHoldMs], as a layer on top, so nothing shifts. When the live data
- * lands, only what changed animates: fields crossfade at the same size, status icons morph, new
+ * lands, only what changed animates: fields crossfade at the same size, new
  * rows expand in, and a light tint fades off whatever changed.
  */
 
@@ -88,106 +67,69 @@ internal fun rememberLinkWaiting(): Boolean {
 }
 
 /**
- * The wavy Material 3 progress line under the top bar while connecting. Drawn as an overlay by the
- * caller (aligned in a Box), so it never takes height. Static with reduced motion.
+ * True while the app is trying to reach the desktop right now, once the wait is long enough to
+ * show. Light and motion mean something is happening, so in the pauses between retries, and
+ * when nothing is retrying at all, the indicators rest.
+ *
+ * Two things keep that honest rule from flickering. A try that fails at once (no network,
+ * connection refused) still shows for [AttemptShownMs], as one calm pulse. And a pause of a few
+ * seconds before the next try ([ShortPauseMs], the first two retries) is not worth stopping for.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun rememberLinkAttempting(): Boolean {
+    val link = LocalLink.current ?: return false
+    val attempting = rememberLinkWaiting() && link.attempting
+    val nextRetryAt = link.info.nextRetryAt
+    var shown by remember { mutableStateOf(attempting) }
+    LaunchedEffect(attempting, nextRetryAt) {
+        if (attempting) {
+            shown = true
+            return@LaunchedEffect
+        }
+        if (!shown) return@LaunchedEffect
+        if (link.phase.offline) {
+            // Decided when the pause begins, from its whole length: a long wait rests from
+            // the start rather than coming alive again shortly before it ends.
+            val pause = nextRetryAt?.minus(System.currentTimeMillis())
+            if (pause != null && pause in 1..ShortPauseMs) return@LaunchedEffect
+            delay(AttemptShownMs)
+        }
+        // Back online there is nothing to hold for.
+        shown = false
+    }
+    return shown
+}
+
+/** How long a retry's indicators stay after it failed, so the shortest try is still legible. */
+internal const val AttemptShownMs = 900L
+
+/** Pauses up to this long between tries keep the indicators moving. */
+internal const val ShortPauseMs = 4_500L
+
+/**
+ * A thread of light under the top bar while the app is reaching for the desktop, with a soft
+ * glow behind it. It shows only while a try is in flight ([rememberLinkAttempting]) and fades
+ * out between tries. Drawn as an overlay by the caller (aligned in a Box), so it never takes
+ * height. It holds still with reduced motion.
+ */
 @Composable
 internal fun WaitingProgressLine(modifier: Modifier = Modifier) {
-    val waiting = rememberLinkWaiting()
-    val reduced = rememberReducedMotion()
+    val waiting = rememberLinkAttempting()
     AnimatedVisibility(
         visible = waiting,
         modifier = modifier,
         enter = fadeIn(tween(200)),
         exit = fadeOut(tween(150)),
     ) {
-        Box(Modifier.fillMaxWidth().testTag("waiting-progress")) {
-            if (reduced)
-                LinearProgressIndicator(
-                    progress = { 0.35f },
-                    modifier = Modifier.fillMaxWidth(),
-                    drawStopIndicator = {},
+        AuroProgressLine(
+            Modifier.fillMaxWidth()
+                .testTag("waiting-progress")
+                .ambientLight(
+                    Auro.VioletGlow,
+                    AmbientGlow(.5f, reachX = 24.dp, reachY = 64.dp).takeIf { waiting },
+                    cornerRadius = 2.dp,
                 )
-            else LinearWavyProgressIndicator(Modifier.fillMaxWidth())
-        }
-    }
-}
-
-/**
- * A soft band of light sweeping down through content while the link is waiting. It fades in
- * over 200 ms and out over 150 ms, and does nothing with reduced motion.
- */
-internal fun Modifier.contentSheen(active: Boolean): Modifier = composed {
-    if (rememberReducedMotion()) return@composed this
-    val strength by animateFloatAsState(
-        if (active) 1f else 0f,
-        tween(if (active) 200 else 150),
-        label = "sheen-strength",
-    )
-    if (strength == 0f) return@composed this
-    val sweep by
-        rememberInfiniteTransition(label = "sheen")
-            .animateFloat(
-                -0.3f,
-                1.3f,
-                infiniteRepeatable(tween(1_600, easing = LinearEasing), RepeatMode.Restart),
-                label = "sheen-y",
-            )
-    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val light = Color.White.copy(alpha = if (dark) 0.07f else 0.5f)
-    drawWithContent {
-        drawContent()
-        val band = size.height * 0.22f
-        val center = size.height * sweep
-        drawRect(
-            Brush.verticalGradient(
-                listOf(Color.Transparent, light.copy(alpha = light.alpha * strength), Color.Transparent),
-                startY = center - band,
-                endY = center + band,
-            )
         )
-    }
-}
-
-/**
- * The status icon's container. When [kind] changes after first paint it morphs through a rounded
- * square back to a circle (350 ms, spring) while its colour moves to the new state.
- */
-@Composable
-internal fun MorphingStatusBadge(
-    kind: Any,
-    color: Color,
-    modifier: Modifier = Modifier,
-    size: Dp = 40.dp,
-    content: @Composable () -> Unit,
-) {
-    val reduced = rememberReducedMotion()
-    val corner = remember { Animatable(50f) }
-    var last by remember { mutableStateOf(kind) }
-    LaunchedEffect(kind) {
-        if (kind == last) return@LaunchedEffect
-        last = kind
-        if (reduced) return@LaunchedEffect
-        corner.animateTo(
-            50f,
-            keyframes {
-                durationMillis = 350
-                26f at 140
-                50f at 350
-            },
-        )
-    }
-    val tint by androidx.compose.animation.animateColorAsState(
-        color,
-        if (reduced) tween(150) else spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow),
-        label = "badge-color",
-    )
-    Box(
-        modifier.size(size).background(tint, RoundedCornerShape(corner.value.toInt())),
-        contentAlignment = Alignment.Center,
-    ) {
-        content()
     }
 }
 

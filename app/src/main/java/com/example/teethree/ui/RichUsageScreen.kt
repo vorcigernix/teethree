@@ -224,7 +224,7 @@ fun RichUsageScreen(
                             )
                         }
                     }
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (busy) AuroProgressLine(Modifier.fillMaxWidth())
                 if (!connected)
                     Text(
                         "Connect to an environment to refresh usage. Saved subscription limits may be out of date."
@@ -242,11 +242,9 @@ fun RichUsageScreen(
                         Text(
                             "${usageDriverLabel(pool.driver)} · ${pool.label} · ${pool.remaining}% left"
                         )
-                        LinearProgressIndicator(
+                        MeterLine(
                             progress = { pool.remaining / 100f },
                             modifier = Modifier.fillMaxWidth(),
-                            gapSize = 0.dp,
-                            drawStopIndicator = {},
                         )
                         Text(
                             if (pool.accountCount > 1)
@@ -315,7 +313,7 @@ fun RichUsageScreen(
                             style = MaterialTheme.typography.bodySmall,
                         )
                         if (busy)
-                            Text(
+                            BusyLine(
                                 "Updating the selected window…",
                                 style = MaterialTheme.typography.bodySmall,
                             )
@@ -518,11 +516,9 @@ private fun UsageAccountCard(
             if (expanded)
                 effectiveNativeLimitWindows(account).forEach { window ->
                     Text("${window.label} · ${window.remaining}% left")
-                    LinearProgressIndicator(
+                    MeterLine(
                         progress = { window.remaining / 100f },
                         modifier = Modifier.fillMaxWidth(),
-                        gapSize = 0.dp,
-                        drawStopIndicator = {},
                     )
                     window.resetsAt?.let {
                         Text("Resets ${usageDate(it)}", style = MaterialTheme.typography.bodySmall)

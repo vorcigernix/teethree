@@ -1,17 +1,14 @@
 package com.example.teethree.ui
 
+import androidx.compose.material.icons.outlined.Schedule
+import com.example.teethree.data.waitingOn
+import com.example.teethree.data.withSubagentRequests
+import com.example.teethree.data.subagentsRunning
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.runtime.mutableStateMapOf
@@ -21,7 +18,6 @@ import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.asPaddingValues
@@ -47,7 +43,6 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudQueue
-import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -56,12 +51,10 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Unarchive
-import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Tab
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.rememberSwipeToDismissBoxState
@@ -78,7 +71,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.foundation.layout.width
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -309,7 +301,8 @@ fun WorkspaceScreen(
         ) {
             sources
                 .flatMap { source ->
-                    source.threads.mapNotNull { thread ->
+                    // A parent whose subagent has stopped to ask you something needs you itself.
+                    source.threads.withSubagentRequests().mapNotNull { thread ->
                         val projectRef =
                             WorkspaceProjectRef(
                                 source.connectionId,
@@ -366,7 +359,9 @@ fun WorkspaceScreen(
     val settled = visibleThreads.filter { it.isSettled() }
     val waitingRows = current.filter { it.thread.needsAttention }
     val completed = current.filter {
-        it.thread.status == "completed" && !it.thread.isWorking() && !it.thread.needsAttention &&
+        // Settling ends a pull request watch, so "settle completed" leaves a watching chat alone.
+        it.thread.status == "completed" && !it.thread.isWorking() && it.thread.waitingOn() == null &&
+            !it.thread.needsAttention &&
             !it.thread.pinned && canSettle(it.ref)
     }
     val finished = current.filter { !it.thread.needsAttention && it.thread.completedSinceVisit() }
@@ -430,10 +425,16 @@ fun WorkspaceScreen(
         if (listKey != previousList) list.scrollToItem(0)
         previousList = listKey
     }
+    val ambient = rememberAmbientStage()
+    CompositionLocalProvider(LocalAmbientStage provides ambient) {
+    Box(modifier) {
+    // Live cards light the screen from one layer behind the header and the list.
+    AmbientBackdrop(ambient, MaterialTheme.colorScheme.background, Modifier.matchParentSize())
     Scaffold(
-        modifier = modifier,
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
-            Surface {
+            Surface(color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
                 Column(Modifier.statusBarsPadding()) {
                     Row(
                         Modifier.fillMaxWidth().height(68.dp),
@@ -480,6 +481,7 @@ fun WorkspaceScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     // The summary doubles as the way in: requests first, else catch up.
                                     modifier = if (live && filter == ChatFilter.All && selectedGroup == null)
                                         Modifier.testTag("agent-overview").clickable {
@@ -724,7 +726,6 @@ fun WorkspaceScreen(
             else null
         val link = LocalLink.current
         val linkTrouble = link != null && link.phase.offline
-        val waiting = rememberLinkWaiting()
         val reducedMotion = rememberReducedMotion()
         // Threads that appeared since the last list we showed (e.g. started on the desktop while
         // this phone was away): they expand in with a fading tint. Filter changes don't count.
@@ -743,12 +744,12 @@ fun WorkspaceScreen(
             dock = composer,
         ) { dockPadding ->
         LazyColumn(
-            Modifier.fillMaxSize().contentSheen(waiting),
+            Modifier.fillMaxSize(),
             state = list,
             contentPadding =
                 PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
+                    start = 20.dp,
+                    end = 20.dp,
                     top = 0.dp,
                     bottom =
                         (if (composer != null) dockPadding
@@ -789,7 +790,7 @@ fun WorkspaceScreen(
                 if (rows.isNotEmpty() || (heading == "Earlier" && settled.isNotEmpty())) {
                     if (heading.isNotEmpty()) item(key = "section:$heading") {
                         Row(
-                            Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 18.dp, bottom = 8.dp),
+                            Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 18.dp, bottom = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -855,6 +856,8 @@ fun WorkspaceScreen(
                                 else onThreadOpen(row.thread)
                             },
                             fresh = row.thread.id in freshIds,
+                            // A saved copy is not happening now: its cards hold still and dark.
+                            live = row.phase == WorkspaceEnvironmentPhase.Live,
                             request = if (ownConnection && onListRespond != null) listRequests[row.thread.id] else null,
                             answering = ownConnection && row.thread.id in answeringThreadIds,
                             onRespond = { request, decision -> onListRespond?.invoke(row.ref, request, decision) },
@@ -885,6 +888,9 @@ fun WorkspaceScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        // Like the header's ring: turning only while a try is in flight.
+                        if (loading && (link == null || rememberLinkAttempting()))
+                            AuroSpinner(size = 28.dp, strokeWidth = 2.5.dp)
                         Text(
                             when {
                                 loading -> "Connecting…"
@@ -914,6 +920,8 @@ fun WorkspaceScreen(
         WaitingProgressLine(Modifier.align(Alignment.TopCenter).padding(horizontal = 20.dp))
         }
     }
+    }
+    }
 }
 
 @Composable
@@ -924,14 +932,15 @@ private fun WorkspaceThreadRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     fresh: Boolean = false,
+    live: Boolean = true,
     request: RuntimeRequest? = null,
     answering: Boolean = false,
     onRespond: (RuntimeRequest, String) -> Unit = { _, _ -> },
 ) {
     when {
-        thread.needsAttention -> NeedsYouCard(thread, project, onClick, modifier, request, answering, onRespond)
-        thread.isWorking() -> RunningCard(thread, project, isSelected, onClick, modifier)
-        else -> EarlierRow(thread, project, isSelected, onClick, modifier, fresh)
+        thread.needsAttention -> NeedsYouCard(thread, project, onClick, modifier, live, request, answering, onRespond)
+        thread.isWorking() -> RunningCard(thread, project, isSelected, live, onClick, modifier)
+        else -> EarlierRow(thread, project, isSelected, live, onClick, modifier, fresh)
     }
 }
 
@@ -945,6 +954,7 @@ private fun NeedsYouCard(
     project: String,
     onClick: () -> Unit,
     modifier: Modifier,
+    live: Boolean,
     request: RuntimeRequest?,
     answering: Boolean,
     onRespond: (RuntimeRequest, String) -> Unit,
@@ -960,7 +970,11 @@ private fun NeedsYouCard(
     Column(
         modifier.fillMaxWidth()
             .padding(bottom = 10.dp)
-            .auroFlow(Auro.Rose, cornerRadius = 30.dp, bevel = 16.dp)
+            .auroFlow(
+                Auro.Rose, cornerRadius = 30.dp, bevel = 18.dp,
+                ambient = AmbientGlow(.72f, reachX = 84.dp, reachY = 100.dp).takeIf { live },
+            )
+            .border(1.dp, RoseEdge, RoundedCornerShape(30.dp))
             .clickable(onClick = onClick)
             .padding(start = 20.dp, top = 16.dp, end = 16.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1043,66 +1057,71 @@ private fun NeedsYouCard(
     }
 }
 
+private val RoseEdge = Color(0x30FF7BA8)
+private val RunningEdge = Color(0x368A7BFF)
+
 /** A task the agent is working on right now: a resin orb and a live progress thread. */
 @Composable
-private fun RunningCard(thread: T3Thread, project: String, isSelected: Boolean, onClick: () -> Unit, modifier: Modifier) {
-    val colors = MaterialTheme.colorScheme
+private fun RunningCard(
+    thread: T3Thread,
+    project: String,
+    isSelected: Boolean,
+    live: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
     val time = relativeThreadTime(thread.updatedAt)
-    val shape = RoundedCornerShape(24.dp)
-    val stepInk = if (colors.surface.luminance() < .5f) Color(0xFFB9B4F5) else Color(0xFF5646D0)
+    val shape = RoundedCornerShape(26.dp)
     Row(
         modifier.fillMaxWidth()
             .padding(bottom = 10.dp)
-            .clip(shape)
-            .background(if (isSelected) colors.surfaceContainerHigh else colors.surfaceContainer)
-            .background(Brush.horizontalGradient(0f to Energy.Violet.copy(alpha = .15f), .6f to Color.Transparent))
-            .border(1.dp, colors.outlineVariant, shape)
+            // Violet resin, as a request is rose: quieter than the request, and still and dark
+            // when all we have is a saved copy.
+            .auroFlow(
+                Auro.Running, cornerRadius = 26.dp, bevel = 14.dp,
+                ambient = AmbientGlow(.62f, reachX = 74.dp, reachY = 80.dp).takeIf { live },
+                shadowBlur = 24.dp, shadowOffset = 10.dp,
+            )
+            .border(1.dp, if (isSelected) Color.White.copy(alpha = .4f) else RunningEdge, shape)
             .clickable(onClick = onClick)
             .semantics { selected = isSelected }
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        EnergyOrb(EnergyMode.Working, size = 36.dp)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 thread.title.ifBlank { "Untitled chat" },
+                color = Color.White,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val step = thread.preview.lineSequence().firstOrNull()?.takeIf { it.isNotBlank() }
-                ?: "${thread.activityLabel()} · $project"
-            SameSizeSwap(step) { text ->
-                Text(text, fontSize = 13.sp, color = stepInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // With work handed off, the agent's last message can be minutes old: lead with who is busy.
+            val agents = thread.subagentsRunning()
+            val said = plainFirstLine(thread.preview)
+            val step = when {
+                agents > 0 -> listOfNotNull(subagentCount(agents), said).joinToString(" · ")
+                said != null -> said
+                else -> "${thread.activityLabel()} · $project"
             }
-            LiveProgressThread(Modifier.padding(top = 4.dp).fillMaxWidth())
+            SameSizeSwap(step) { text ->
+                Text(text, fontSize = 13.sp, color = Color.White.copy(alpha = .75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
-        Text(time, fontSize = 12.sp, color = colors.outline)
+        Text(time, fontSize = 12.sp, color = Color.White.copy(alpha = .63f))
     }
 }
 
-/** An indeterminate thread of light that travels while the agent works. */
-@Composable
-internal fun LiveProgressThread(modifier: Modifier = Modifier) {
-    val reduced = rememberReducedMotion()
-    val track = MaterialTheme.colorScheme.onSurface.copy(alpha = .07f)
-    val travel = if (reduced) null else rememberInfiniteTransition(label = "progress").animateFloat(
-        0f, 1f, infiniteRepeatable(tween(2400, easing = LinearEasing)), label = "travel",
-    )
-    Box(modifier.height(3.dp).clip(CircleShape).background(track).drawBehind {
-        val t = travel?.value ?: .25f
-        val w = size.width * .48f
-        val x = -w + (size.width + w) * t
-        drawRoundRect(
-            Brush.horizontalGradient(listOf(Energy.Violet, Energy.Cyan), startX = x, endX = x + w),
-            topLeft = Offset(x, 0f),
-            size = Size(w, size.height),
-            cornerRadius = CornerRadius(size.height),
-        )
-    })
-}
+/** The first line of a message with something on it, without its Markdown marks. */
+internal fun plainFirstLine(message: String): String? =
+    message.lineSequence()
+        .map { it.replace(MarkdownMarks, "").trim() }
+        .firstOrNull { it.isNotEmpty() }
+
+// Leading block marks, and emphasis marks; an underscore inside a word (test_math.py) is a letter.
+private val MarkdownMarks = Regex("^\\s*(#{1,6}|[-*+>]|\\d+\\.)\\s+|[*`~]+|(?<!\\w)_+|_+(?!\\w)")
 
 /** Finished and idle chats: quiet rows with a hairline between them. */
 @Composable
@@ -1110,13 +1129,21 @@ private fun EarlierRow(
     thread: T3Thread,
     project: String,
     isSelected: Boolean,
+    live: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
     fresh: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
     val unread = thread.completedSinceVisit()
-    val secondary = "${thread.activityLabel()} · $project"
+    // A finished task leads with what came of it: the first line of its last message. Anything
+    // that still needs saying about its state (failed, stopping, a saved copy) keeps the label.
+    val waiting = thread.waitingOn()
+    val outcome =
+        thread.preview
+            .takeIf { live && !thread.failed && waiting == null && thread.status in setOf("completed", "idle") }
+            ?.let(::plainFirstLine)
+    val secondary = outcome ?: "${thread.activityLabel()} · $project"
     val time = relativeThreadTime(thread.updatedAt)
     val changeTint = rememberChangeTint(secondary, fresh)
     val tintColor = colors.secondaryContainer
@@ -1139,6 +1166,8 @@ private fun EarlierRow(
         val icon = when {
             thread.failed -> Icons.Outlined.ErrorOutline
             thread.pinned -> Icons.Outlined.PushPin
+            // Parked, not finished: the agent picks it up again when what it waits for moves.
+            waiting != null -> Icons.Outlined.Schedule
             thread.status == "completed" -> Icons.Outlined.Check
             else -> Icons.Outlined.SmartToy
         }

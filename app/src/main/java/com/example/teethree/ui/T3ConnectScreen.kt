@@ -138,7 +138,7 @@ fun T3ConnectScreen(
                         Text(account.error.orEmpty(), color = MaterialTheme.colorScheme.error)
                         TextButton(onClick = cloud.account::retry) { Text("Retry sign-in") }
                     }
-                !account.initialized -> Text("Loading T3 Connect sign-in…", Modifier.padding(24.dp))
+                !account.initialized -> BusyLine("Loading T3 Connect sign-in…", Modifier.padding(24.dp))
                 identity == null ->
                     AuthView(modifier = Modifier.fillMaxSize(), isDismissible = false)
                 profile -> UserProfileView(onDismiss = { profile = false }, isDismissible = true)
@@ -164,7 +164,7 @@ fun T3ConnectScreen(
                                     Text("Sign out")
                                 }
                             }
-                            if (busy) Text("Working…", style = MaterialTheme.typography.labelMedium)
+                            if (busy) BusyLine("Working…", style = MaterialTheme.typography.labelMedium)
                             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         }
                         if (environments.isEmpty() && !busy)

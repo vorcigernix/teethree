@@ -252,7 +252,8 @@ fun PdfFilePreview(
                 )
             else
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text(error ?: "Rendering PDF…", Modifier.padding(24.dp))
+                    error?.let { Text(it, Modifier.padding(24.dp)) }
+                        ?: BusyLine("Rendering PDF…", Modifier.padding(24.dp))
                 }
             if (showLinks)
                 AlertDialog(

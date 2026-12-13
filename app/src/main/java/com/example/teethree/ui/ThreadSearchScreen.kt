@@ -177,7 +177,7 @@ fun ThreadSearchScreen(
             }
             val found = result
             if (pending && found == null)
-                Text("Searching message history…", Modifier.testTag("thread-search-loading"))
+                BusyLine("Searching message history…", Modifier.testTag("thread-search-loading"))
             if (found != null) {
                 Text(
                     if (!found.complete) "Found a match. Counting the rest of this chat…"

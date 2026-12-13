@@ -1,15 +1,32 @@
 package com.example.teethree.ui
 
+import com.example.teethree.data.subagentsRunning
+import androidx.compose.ui.zIndex
+import androidx.compose.foundation.border
 import com.example.teethree.ui.adaptive.AdaptiveAlertDialog as AlertDialog
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import com.example.teethree.data.waitingOn
+import com.example.teethree.data.backgroundWorkLabel
+import com.example.teethree.data.backgroundWorkRuns
+import com.example.teethree.data.ownRunLive
+import androidx.compose.runtime.Immutable
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -20,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
@@ -49,6 +67,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -67,7 +89,7 @@ import com.example.teethree.data.TimelineItem
 import com.example.teethree.data.composerEditableText
 import com.example.teethree.data.isWorking
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     thread: T3Thread,
@@ -126,6 +148,29 @@ fun ChatScreen(
     onRetryDelivery: () -> Unit = {},
     onDropQueued: (Int) -> Unit = {},
     projectLabel: String? = null,
+    /** The subagents and workflows this conversation has handed work to. */
+    subagents: List<SubagentInfo> = emptyList(),
+    /** Opens a subagent's own conversation. */
+    onOpenSubagent: ((String) -> Unit)? = null,
+    /** Loads what one checkpoint saved, as a diff, for "Review diff" on that run's card. */
+    loadDiff: (suspend (checkpointId: String) -> String)? = null,
+    /** The checkpoints the desktop can show the changes of. */
+    reviewable: Set<String> = emptySet(),
+    /**
+     * This conversation is a provider's own subagent and it is working. It never has a run of
+     * its own, so nothing on the thread says so.
+     */
+    childWorking: Boolean = false,
+    /**
+     * The conversation to open for a subagent, or a side chat, of this one that has stopped to
+     * ask you something, and how to say so.
+     */
+    subagentAsking: String? = null,
+    askingLabel: String = "Subagent needs you",
+    /** The follow-up setting: a message sent while the agent runs steers that run, not queues. */
+    steersFollowUps: Boolean = false,
+    /** Says back leads to the conversation that handed this one its work. */
+    backToParent: Boolean = false,
     queued: List<ComposerDraft> = emptyList(),
     onEditQueued: (Int) -> Unit = {},
     /** Opens status, agents, snooze and goal details. */
@@ -139,6 +184,62 @@ fun ChatScreen(
     readDraft: () -> ComposerDraft = { draft },
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    // "Review diff": what one run's checkpoint saved, loaded when asked for. The one on screen
+    // survives a rotation, since turning the phone is how wide lines get read; the patch itself
+    // is too large to keep, so it is loaded again.
+    val diffView = rememberSaveable(thread.id, saver = DiffView.Saver) { DiffView() }
+    var diffError by remember(thread.id) { mutableStateOf<String?>(null) }
+    // Asked for by a tap and not on screen yet. Not saved with the screen: a diff you never saw
+    // would open by itself when you came back to the conversation.
+    var diffPending by remember(thread.id) { mutableStateOf<String?>(null) }
+    val diffWanted = diffPending ?: diffView.open
+    val diffLoading = diffWanted.takeIf { diffView.patch == null }
+    val canLoadDiff = loadDiff != null && connected && !loading
+    // Keyed by the conversation through its state: a diff that arrives after you left is dropped.
+    LaunchedEffect(diffWanted, canLoadDiff) {
+        val checkpoint = diffWanted ?: return@LaunchedEffect
+        if (diffView.patch != null) return@LaunchedEffect
+        if (!canLoadDiff || loadDiff == null) {
+            // One that was on screen before cannot be brought back now: let it go.
+            if (diffPending == null) diffView.open = null
+            return@LaunchedEffect
+        }
+        try {
+            val patch = loadDiff(checkpoint)
+            // Together, so that what is wanted stays the same and this does not start over.
+            diffView.patch = patch
+            diffView.open = checkpoint
+            diffPending = null
+        } catch (failure: kotlinx.coroutines.CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            // Only a tap just now is worth a dialog, not a diff restored with the screen.
+            if (diffPending != null) diffError = failure.message ?: "The changes could not be loaded."
+            diffPending = null
+            diffView.open = null
+        }
+    }
+    val reviewDiff: (TurnChanges) -> Unit = { changes ->
+        val checkpoint = changes.checkpointId
+        if (checkpoint != null && diffWanted == null) {
+            diffError = null
+            diffPending = checkpoint
+        }
+    }
+    diffView.patch?.let { patch ->
+        SavedDiffDialog(patch) {
+            diffView.patch = null
+            diffView.open = null
+        }
+    }
+    diffError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { diffError = null },
+            title = { Text("Couldn't open the diff") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { diffError = null }) { Text("OK") } },
+        )
+    }
     val hosted = LocalDockHost.current != null
     val supervise = LocalSupervision.current
     val inputMode = LocalComposerInputMode.current
@@ -165,18 +266,43 @@ fun ChatScreen(
     val canvasColor =
         if (embedded) MaterialTheme.colorScheme.surfaceContainerLowest
         else MaterialTheme.colorScheme.surface
+    // The live step bar, a waiting request and the talk orb light the conversation from one
+    // layer behind the header, the timeline and the dock.
+    val ambient = rememberAmbientStage()
+    // How tall the conversation's own space is: the subagents tray takes only its share of it.
+    val density = LocalDensity.current
+    val window = LocalWindowInfo.current.containerSize.height
+    var screenHeight by remember { mutableStateOf(with(density) { window.toDp() }) }
+    val keyboardUp = WindowInsets.isImeVisible
+    androidx.compose.runtime.CompositionLocalProvider(LocalAmbientStage provides ambient) {
+    // In a shared dock host the dock itself rises with the keyboard and the timeline pads by it.
+    Box((if (hosted) modifier else modifier.imePadding())
+        .onSizeChanged { screenHeight = with(density) { it.height.toDp() } }) {
+    AmbientBackdrop(ambient, canvasColor, Modifier.matchParentSize())
     Scaffold(
-        // In a shared dock host the dock itself rises with the keyboard and the timeline pads by it.
-        modifier = if (hosted) modifier else modifier.imePadding(),
-        containerColor = canvasColor,
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         topBar = {
             TopAppBar(
                 colors =
                     androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
-                        containerColor = canvasColor
+                        containerColor = Color.Transparent,
+                        scrolledContainerColor = Color.Transparent,
                     ),
                 title = {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    // Its subagent waits on you: the header that says so leads there, whatever
+                    // the tray has room for.
+                    val openAsking: (() -> Unit)? =
+                        subagentAsking?.takeIf { connected && pendingRequests.isEmpty() }
+                            ?.let { id -> onOpenSubagent?.let { open -> { open(id) } } }
+                    Column(
+                        if (openAsking != null)
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                                .clickable(onClickLabel = "Open the conversation that needs you", role = Role.Button, onClick = openAsking)
+                                .testTag("open-asking")
+                        else Modifier,
+                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                    ) {
                         Text(
                             thread.title,
                             fontSize = 18.sp,
@@ -187,8 +313,14 @@ fun ChatScreen(
                         )
                         // While connecting, the status takes the subtitle's place; no extra height.
                         ConnectionStatusLine {
-                            val waitingOnYou = pendingRequests.isNotEmpty()
-                            val working = thread.activeRunId != null
+                            val waitingOnYou = pendingRequests.isNotEmpty() || subagentAsking != null
+                            // The same test the chat list uses, so a task that glows there
+                            // is live here too.
+                            val working = thread.isWorking() || childWorking
+                            val activeSubagents =
+                                if (working) maxOf(subagents.count { it.state == SubagentState.Active }, thread.subagentsRunning())
+                                else 0
+                            val model = thread.modelSelection.model
                             Row(verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (connected && (waitingOnYou || working))
@@ -196,21 +328,46 @@ fun ChatScreen(
                                         if (waitingOnYou) Energy.RoseInk else Energy.VioletInk, CircleShape))
                                 Text(
                                     when {
-                                        connected && waitingOnYou -> "Needs your OK · ${thread.modelSelection.model}"
-                                        connected && working -> "Running · ${thread.modelSelection.model}"
-                                        else -> thread.modelSelection.model
+                                        !connected -> model
+                                        // You are asked, and the others carry on meanwhile.
+                                        pendingRequests.isNotEmpty() && activeSubagents > 0 ->
+                                            "Needs your OK · ${subagentCount(activeSubagents)} running"
+                                        pendingRequests.isNotEmpty() -> "Needs your OK · $model"
+                                        // A way there is drawn beside it, where it cannot be cut off.
+                                        subagentAsking != null ->
+                                            if (openAsking != null) askingLabel else "$askingLabel · $model"
+                                        working && activeSubagents > 0 ->
+                                            "Running · ${subagentCount(activeSubagents)} · $model"
+                                        working -> "Running · $model"
+                                        // Parked on something that is not work: say what.
+                                        else -> thread.waitingOn()?.let { "$it · $model" } ?: model
                                     },
+                                    modifier = Modifier.weight(1f, fill = false),
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
+                                // What says the header opens something. Its own size, so a narrow
+                                // phone shortens the words and never this.
+                                if (openAsking != null)
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                        null,
+                                        Modifier.size(16.dp).testTag("open-asking-cue"),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                             }
                         }
                     }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to conversations")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            if (backToParent) "Back to the parent conversation" else "Back to conversations",
+                        )
                     }
                 },
                 actions = {
@@ -346,9 +503,42 @@ fun ChatScreen(
         val dock: @Composable () -> Unit = {
             if (answeringInCard && dockRequest == null) Spacer(Modifier.fillMaxWidth())
             else Column(Modifier.fillMaxWidth()) {
-                if (thread.activeRunId != null && connected) {
-                    if (pendingRequests.isEmpty()) LiveStepBar(timeline, canOperate, onStop)
-                    else RunningPill(canOperate, onStop, active = false)
+                // Something has to be going for there to be something to stop: the agent's own
+                // run, or the work it handed off.
+                val canStop = canOperate && (thread.activeRunId != null || thread.backgroundWorkRuns())
+                // The agent's own run, as against work it handed off and no longer steers.
+                val ownRun = thread.ownRunLive() || childWorking
+                val running = (thread.isWorking() || childWorking) && connected
+                // The subagents of this run, or just how many when their records have not arrived.
+                val known = subagents.takeIf { running }.orEmpty()
+                val activeAgents = maxOf(known.count { it.state == SubagentState.Active }, thread.subagentsRunning())
+                // The tray never crowds out the conversation; the step line still counts them.
+                // Larger type makes every row taller, so it counts as a shorter screen.
+                val trayRows = subagentRows(screenHeight / density.fontScale.coerceAtLeast(1f), keyboardUp)
+                val agents = known.takeIf { trayRows > 0 }.orEmpty()
+                // A provider's own subagent is stopped from its parent: no Stop to offer here.
+                val step = LiveStepState(
+                    ownRun, activeAgents, thread.backgroundWorkLabel(), canStop,
+                    showStop = canStop || !com.example.teethree.data.providerManagedChild(thread),
+                )
+                // What a message sent now does to a run in progress: the words have to match it.
+                val steers = steersFollowUps && thread.activeRunId != null
+                // The voice sheet leads with the live step itself. Without it (the keyboard
+                // composer, or the listening sheet in its place) the step is a bar of its own.
+                val stepInSheet = running && pendingRequests.isEmpty() && inputMode.voice &&
+                    composerEditable && !voice.listening
+                if (running) {
+                    // The listening sheet paints its scrim and glow from the dock upwards: the
+                    // step and Stop stay above them.
+                    val lifted = Modifier.zIndex(if (voice.listening) 1f else 0f)
+                    if (pendingRequests.isNotEmpty())
+                        RunningPill(canStop, onStop, active = false, subagents = activeAgents, modifier = lifted)
+                    else if (!stepInSheet)
+                        LiveStepBar(
+                            timeline, step, onStop,
+                            // While you dictate there is no room for the tray; its count is in the step line.
+                            agents.takeIf { !voice.listening }.orEmpty(), trayRows, subagentAsking, onOpenSubagent, lifted,
+                        )
                 }
                 androidx.compose.runtime.CompositionLocalProvider(
                     LocalCompactDock provides (compactDock || timelineList.isScrollInProgress)
@@ -390,9 +580,13 @@ fun ChatScreen(
                             if (com.example.teethree.data.providerManagedChild(thread))
                                 "Reply in the parent conversation"
                             else if (thread.archived) "Archived conversation"
-                            else "Reply, or steer the agent…",
+                            // What the field promises is what the message will do.
+                            else if (connected && steers) "Reply, or steer the agent…"
+                            else if (connected && thread.activeRunId != null) "Reply · heard when this run ends"
+                            else "Reply to the agent…",
                         submitDescription =
                             if (!connected) "Queue message"
+                            else if (steers) "Steer the agent"
                             else if (thread.activeRunId != null) "Queue message"
                             else "Send message",
                         onAddContext = onAddContext,
@@ -402,17 +596,14 @@ fun ChatScreen(
                         onPasteContext = onPasteContext,
                         voice = voice,
                         onVoiceResult = handleVoice,
-                        voiceHint =
-                            when {
-                                approval?.options?.any { it.decision == "accept" && it.warning == null } == true ->
-                                    "Tap to reply  ·  hold to talk  ·  or just say “allow”"
-                                else -> "Tap to talk  ·  hold for push-to-talk"
-                            },
                         voiceTarget =
                             when {
                                 !connected -> VoiceTarget.Offline
                                 approval != null -> VoiceTarget.Approval
-                                thread.activeRunId != null -> VoiceTarget.Steering
+                                // Only a run of the agent's own can be steered, and only
+                                // when follow-ups are set to steer: otherwise what you say
+                                // waits for the run to end, or starts the next turn.
+                                steers -> VoiceTarget.Steering
                                 else -> VoiceTarget.Reply
                             },
                         compactListening = handsFree,
@@ -420,16 +611,35 @@ fun ChatScreen(
                             when {
                                 !connected -> EnergyMode.Idle
                                 pendingRequests.isNotEmpty() -> EnergyMode.NeedsYou
-                                thread.activeRunId != null -> EnergyMode.Working
+                                thread.isWorking() || childWorking -> EnergyMode.Working
                                 else -> EnergyMode.Idle
                             },
                         compactListeningLabel =
                             if (approval != null && connected) "Listening for your answer…"
                             else "Listening…",
+                        liveStep =
+                            if (stepInSheet) ({
+                                LiveStep(timeline, step, onStop, agents, trayRows, subagentAsking, onOpenSubagent, divided = true)
+                            })
+                            else null,
+                        liveHint = run {
+                            val tappable = onOpenSubagent != null &&
+                                shownSubagents(agents, trayRows, subagentAsking).any { it.childThreadId != null }
+                            when {
+                                steers && tappable -> "Steer all or tap a subagent to focus"
+                                steers -> "Tap Steer · agent keeps working"
+                                // Its run is going and follow-ups queue: say when it hears you.
+                                thread.activeRunId != null && tappable -> "Heard after this run · tap a subagent"
+                                thread.activeRunId != null -> "Heard when this run ends"
+                                activeAgents > 0 && tappable -> "Subagents keep working · tap one to focus"
+                                activeAgents > 0 -> "Subagents keep working while you talk"
+                                else -> "The work carries on while you talk"
+                            }
+                        },
                         takeover = dockRequest?.let { request ->
                             { startVoice ->
                                 key(request.id) {
-                                    Box(Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 4.dp)
+                                    Box(Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 4.dp)
                                         .testTag("request-dock")) {
                                         RequestCard(
                                             request,
@@ -495,14 +705,23 @@ fun ChatScreen(
                 }
                 ChatTimeline(
                     timeline,
-                    // While a capture runs the conversation recedes so the transcript leads.
-                    Modifier.weight(1f)
-                        .fillMaxWidth()
-                        .alpha(if (voice.listening && !handsFree) 0.45f else 1f),
+                    // While you dictate, the listening sheet's scrim is what makes the conversation recede.
+                    Modifier.weight(1f).fillMaxWidth(),
                     list = timelineList,
                     speakingItemId = speakingId,
                     onSkipSpeaking = conversation.skipSpeaking,
-                    collapseFinishedSteps = handsFree,
+                    planLive = when {
+                        !connected -> PlanLive.None
+                        pendingRequests.isNotEmpty() -> PlanLive.WaitingOnYou
+                        thread.isWorking() || childWorking -> PlanLive.Working
+                        else -> PlanLive.None
+                    },
+                    onReviewChanges = if (loadDiff != null && connected && !loading) reviewDiff else null,
+                    reviewable = reviewable,
+                    reviewing = diffLoading,
+                    // The agent's own run: once it is over its changes are in, though work it
+                    // handed off may still be going.
+                    turnRunning = thread.ownRunLive() || childWorking,
                     loading = loading,
                     hasOlderMessages = hasOlderMessages,
                     historyLoading = historyLoading,
@@ -574,6 +793,8 @@ fun ChatScreen(
             // Over the top of the conversation, so it never pushes anything down.
             WaitingProgressLine(Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp))
         }
+    }
+    }
     }
 }
 
@@ -660,13 +881,34 @@ private fun QueuedBubble(
 }
 
 /**
- * The live step bar above the composer while the agent works: violet resin that names what the
- * agent is doing right now, with Stop at hand.
+ * What the live step says beyond the timeline. [ownRun]: the agent's own run is going, so its
+ * steps are news; otherwise the work is what it handed off. [subagents] working right now,
+ * [background] names other work it waits on, [canStop] says there is something to stop.
+ */
+@Immutable
+private data class LiveStepState(
+    val ownRun: Boolean,
+    val subagents: Int,
+    val background: String?,
+    val canStop: Boolean,
+    /** False where Stop can never work: it is left out, not shown dead. */
+    val showStop: Boolean = true,
+)
+
+/**
+ * The live step above the composer while the task works: violet resin that names what is going
+ * on right now, with Stop at hand.
  */
 @Composable
-private fun LiveStepBar(timeline: List<TimelineItem>, canStop: Boolean, onStop: () -> Unit) {
-    val lastUser = timeline.indexOfLast { it.type == "user" }
-    val steps = timeline.drop(lastUser + 1).filter { it.type != "user" && it.type != "assistant" }
+private fun LiveStepRow(
+    timeline: List<TimelineItem>,
+    state: LiveStepState,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val lastUser = timeline.indexOfLast { it.type == "user" && !it.steer }
+    // The same steps the thread counts: a to-do list is the plan and a checkpoint the changes.
+    val steps = timeline.drop(lastUser + 1).filter { it.type !in setOf("user", "assistant", "todo_list", "checkpoint") }
     val latest = steps.lastOrNull()?.let { item ->
         val (verb, detail) = stepLabel(item)
         listOfNotNull(verb.takeIf { it.isNotBlank() }, detail).joinToString(" ")
@@ -674,52 +916,149 @@ private fun LiveStepBar(timeline: List<TimelineItem>, canStop: Boolean, onStop: 
     val streaming = timeline.lastOrNull()?.let { it.type == "assistant" && it.streaming } == true
     val title = when {
         streaming -> "Writing a reply"
-        latest != null -> latest
-        else -> "Working"
+        // The agent's steps are news only while its own run is going. Once it is over the last
+        // of them finished long ago, and the work is somebody else's.
+        state.ownRun && latest != null -> latest
+        state.subagents > 0 -> "Subagents at work"
+        state.ownRun -> "Working"
+        else -> "Working in the background"
     }
-    val detail = if (steps.isEmpty()) "Agent running" else "Agent running · step ${steps.size}"
+    val detail = when {
+        // With work handed off, the agent's own step can stand still for minutes: say who is busy.
+        state.ownRun ->
+            listOfNotNull(
+                    if (state.subagents > 0) "Coordinating ${subagentCount(state.subagents)}" else "Agent running",
+                    "step ${steps.size}".takeIf { steps.isNotEmpty() },
+                )
+                .joinToString(" · ")
+        state.subagents > 0 -> "${subagentCount(state.subagents)} running"
+        else -> state.background ?: "The agent is waiting for it to finish"
+    }
     Row(
-        Modifier.fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 2.dp)
-            .auroFlow(Auro.Violet, cornerRadius = 28.dp, bevel = 14.dp, glowAlpha = .25f, glowBlur = 28.dp, glowOffset = 6.dp)
-            .semantics(mergeDescendants = true) {}
-            .padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+        // As tall with Stop as without it.
+        modifier.heightIn(min = 38.dp).semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        AgentMark(22.dp, tint = Color(0xFF9FE9F5))
+        AgentMark(24.dp, tint = Color(0xFF9FE9F5))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+            Text(title, color = Color.White, fontSize = 16.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(detail, color = Color.White.copy(alpha = .75f), fontSize = 12.sp, maxLines = 1)
+            Text(detail, color = Color.White.copy(alpha = .72f), fontSize = 12.5.sp, lineHeight = 15.sp,
+                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
-        Surface(
+        if (state.showStop) Surface(
             onClick = onStop,
-            enabled = canStop,
+            enabled = state.canStop,
+            // A Stop that cannot be pressed has to look it.
+            modifier = Modifier.alpha(if (state.canStop) 1f else DisabledAlpha),
             shape = CircleShape,
-            color = Color(0xD008071A),
+            color = Color(0x9908071A),
             contentColor = Color.White,
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x2EFFFFFF)),
         ) {
             Row(
-                Modifier.height(40.dp).padding(start = 12.dp, end = 16.dp),
+                Modifier.height(38.dp).padding(start = 11.dp, end = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Icon(Icons.Default.Stop, "Stop agent", Modifier.size(18.dp))
-                Text("Stop", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Icon(Icons.Outlined.Stop, "Stop agent", Modifier.size(17.dp))
+                Text("Stop", fontSize = 13.5.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
 }
 
+/** How faint a control that cannot be used is drawn; the resin surfaces do not dim by themselves. */
+/**
+ * The diff a conversation has on screen: the checkpoint it belongs to, and the patch once it has
+ * arrived. Saved with the screen only while the patch is showing. One still loading, the first
+ * time or again after a rotation, is nothing you have seen: saved, it would open by itself the
+ * next time you came to the conversation.
+ */
+private class DiffView(open: String? = null) {
+    var open by mutableStateOf(open)
+    var patch by mutableStateOf<String?>(null)
+
+    companion object {
+        val Saver = androidx.compose.runtime.saveable.Saver<DiffView, String>(
+            save = { view -> view.open.takeIf { view.patch != null } },
+            restore = { DiffView(it) },
+        )
+    }
+}
+
+internal const val DisabledAlpha = .38f
+
+/** "1 subagent", "3 subagents". */
+internal fun subagentCount(count: Int) = if (count == 1) "1 subagent" else "$count subagents"
+
+/**
+ * What the agent is doing right now, with Stop, and under it the subagents it has handed work
+ * to. [divided] closes it with a hairline when there is no tray to do so, for the composer sheet.
+ */
 @Composable
-private fun RunningPill(canStop: Boolean, onStop: () -> Unit, active: Boolean) {
+private fun LiveStep(
+    timeline: List<TimelineItem>,
+    state: LiveStepState,
+    onStop: () -> Unit,
+    agents: List<SubagentInfo>,
+    trayRows: Int,
+    asking: String?,
+    onOpenSubagent: ((String) -> Unit)?,
+    divided: Boolean = false,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        LiveStepRow(timeline, state, onStop, Modifier.fillMaxWidth())
+        if (agents.isNotEmpty()) SubagentsTray(agents, onOpenSubagent, maxRows = trayRows, asking = asking)
+        else if (divided) Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = .1f)))
+    }
+}
+
+/**
+ * The live step as a bar of its own, for when the voice sheet is not there to carry it: the
+ * keyboard composer, or while the listening sheet has taken the dock.
+ */
+@Composable
+private fun LiveStepBar(
+    timeline: List<TimelineItem>,
+    state: LiveStepState,
+    onStop: () -> Unit,
+    agents: List<SubagentInfo>,
+    trayRows: Int,
+    asking: String?,
+    onOpenSubagent: ((String) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier.fillMaxWidth()
+            .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 4.dp)
+            .auroFlow(
+                Auro.Violet, cornerRadius = 28.dp, bevel = 14.dp,
+                ambient = AmbientGlow(.78f, reachX = 88.dp, reachY = 120.dp),
+                shadowBlur = 24.dp, shadowOffset = 10.dp,
+            )
+            .border(1.dp, Color(0x348A7BFF), RoundedCornerShape(28.dp))
+            .padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)
+    ) {
+        LiveStep(timeline, state, onStop, agents, trayRows, asking, onOpenSubagent)
+    }
+}
+
+@Composable
+private fun RunningPill(
+    canStop: Boolean,
+    onStop: () -> Unit,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    subagents: Int = 0,
+) {
     Surface(
         shape = CircleShape,
         color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onSurface,
         modifier =
-            Modifier.padding(start = 12.dp, top = 8.dp).quietPill(),
+            modifier.padding(start = 12.dp, top = 8.dp).quietPill(),
     ) {
         Row(
             Modifier.height(40.dp).padding(start = 8.dp, end = 4.dp),
@@ -728,13 +1067,22 @@ private fun RunningPill(canStop: Boolean, onStop: () -> Unit, active: Boolean) {
         ) {
             EnergyOrb(if (active) EnergyMode.Working else EnergyMode.NeedsYou, size = 22.dp)
             Text(
-                if (active) "Agent running" else "Agent waiting",
+                when {
+                    active -> "Agent running"
+                    // It waits on you; the work it handed off does not.
+                    subagents > 0 -> "Waiting · ${subagentCount(subagents)} running"
+                    else -> "Agent waiting"
+                },
+                Modifier.weight(1f, fill = false),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Surface(
                 onClick = onStop,
                 enabled = canStop,
+                modifier = Modifier.alpha(if (canStop) 1f else DisabledAlpha),
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
                 contentColor = MaterialTheme.colorScheme.onSurface,

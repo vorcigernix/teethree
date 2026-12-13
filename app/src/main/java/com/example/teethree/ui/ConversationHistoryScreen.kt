@@ -152,11 +152,12 @@ fun ConversationHistoryScreen(
                         "Connect to this environment to make changes.",
                         style = MaterialTheme.typography.bodySmall,
                     )
-                if (busy || page.loading)
-                    Text(
-                        if (page.loading) "Loading saved history…" else "Working…",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                if (busy || page.loading) {
+                    val words = if (page.loading) "Loading saved history…" else "Working…"
+                    // Nothing loads while disconnected, so the ring would only pretend.
+                    if (page.connected) BusyLine(words, style = MaterialTheme.typography.bodySmall)
+                    else Text(words, style = MaterialTheme.typography.bodySmall)
+                }
                 (error ?: page.history?.restoreFailure ?: page.error)?.let {
                     Text(it, color = MaterialTheme.colorScheme.error)
                 }
@@ -324,10 +325,9 @@ fun ConversationHistoryScreen(
                         enabled = page.connected && !busy && !page.loadingOlder,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            if (page.loadingOlder) "Loading earlier history…"
-                            else "Load earlier checkpoints and messages"
-                        )
+                        if (page.loadingOlder)
+                            BusyLine("Loading earlier history…", style = MaterialTheme.typography.labelLarge)
+                        else Text("Load earlier checkpoints and messages")
                     }
                 }
             item {
@@ -536,7 +536,7 @@ private fun EditQueuedMessageDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SavedDiffDialog(patch: String, onDismiss: () -> Unit) {
+internal fun SavedDiffDialog(patch: String, onDismiss: () -> Unit) {
     val lines = remember(patch) { patch.lines() }
     Dialog(
         onDismissRequest = onDismiss,

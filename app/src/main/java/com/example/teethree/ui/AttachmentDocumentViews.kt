@@ -104,7 +104,7 @@ internal fun TextAttachmentPreview(
                     Modifier.padding(24.dp),
                     color = MaterialTheme.colorScheme.error,
                 )
-            text == null -> Text("Loading document…", Modifier.padding(24.dp))
+            text == null -> BusyLine("Loading document…", Modifier.padding(24.dp))
             html && !source && !text.truncated ->
                 SafeHtmlAttachment(text.text, Modifier.weight(1f).fillMaxWidth())
             delimiter != null && !source ->
@@ -374,7 +374,7 @@ internal fun ZipAttachmentPreview(file: File, modifier: Modifier = Modifier, dep
                         Modifier.padding(24.dp),
                     )
             }
-                ?: if (error == null) Text("Opening archive entry…", Modifier.padding(24.dp))
+                ?: if (error == null) BusyLine("Opening archive entry…", Modifier.padding(24.dp))
                 else Unit
         } else {
             OutlinedTextField(

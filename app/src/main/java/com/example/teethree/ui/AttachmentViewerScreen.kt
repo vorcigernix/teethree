@@ -162,7 +162,9 @@ fun AttachmentViewerScreen(
                     attachment.name,
                     Modifier.weight(1f).fillMaxWidth(),
                 )
-            } ?: if (error == null) Text("Opening attachment…", Modifier.padding(24.dp)) else Unit
+            }
+                ?: if (error == null) BusyLine("Opening attachment…", Modifier.padding(24.dp))
+                else Unit
         }
     }
 }
@@ -213,7 +215,8 @@ internal fun LocalAttachmentPreview(
                 }
             }
             bitmap?.let { ZoomableBitmap(it, name, modifier) }
-                ?: Text(error ?: "Loading image…", Modifier.padding(24.dp))
+                ?: error?.let { Text(it, Modifier.padding(24.dp)) }
+                ?: BusyLine("Loading image…", Modifier.padding(24.dp))
         }
         mimeType.startsWith("video/") -> LocalVideoPreview(file, modifier)
         mimeType.startsWith("audio/") -> LocalAudioPreview(file, modifier)

@@ -167,7 +167,7 @@ fun ComposerContextPicker(
                     ) {
                         Text("Search workspace")
                     }
-                if (busy) Text("Loading context…")
+                if (busy) BusyLine("Loading context…")
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (error != null)
                     TextButton(onClick = { attempt++ }, enabled = current && !busy) {

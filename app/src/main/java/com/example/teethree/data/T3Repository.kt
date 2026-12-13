@@ -39,6 +39,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -710,6 +712,7 @@ class T3Repository(
                             ?.pendingRequests
                             .orEmpty(),
                     subagents = JsonArray(emptyList()),
+                    runlessWork = false,
                     error = null,
                     threadLoading = threadId != null,
                     hasOlderMessages = false,
@@ -1117,6 +1120,50 @@ class T3Repository(
                     mutableState.update { it.copy(historyLoading = false) }
             }
         }
+        synchronized(threadLock) {
+            if (generation.get() == context.version && threadGeneration.get() == context.threadVersion)
+                requestRecords(context.threadId, context.version, context.threadVersion)
+        }
+    }
+
+    /**
+     * Earlier turns arrive as rows that name a checkpoint but not its turn, nor whether its
+     * changes can still be shown, and a checkpoint in the window can have been saved by a run
+     * that lies before it. One light request brings the records for the whole conversation, the
+     * first time something needs them. Without it the cards still show; they only offer no diff.
+     * Called with [threadLock] held, for the conversation that is open; it does not wait.
+     */
+    private fun requestRecords(threadId: String, version: Long, threadVersion: Long) {
+        val session = rpc ?: return
+        val reducer = historyReducer?.takeIf { it.wantsRecords() } ?: return
+        reducer.recordsRequested = true
+        scope.launch {
+            val records =
+                try {
+                    session
+                        .call(
+                            "orchestration.getThreadProjection",
+                            buildJsonObject {
+                                put("threadId", threadId)
+                                put("fields", buildJsonArray { add("runs"); add("checkpoints") })
+                                put("omitCheckpointFiles", true)
+                            },
+                        )
+                        .jsonObject
+                } catch (failure: Exception) {
+                    // The next page of earlier turns asks again.
+                    synchronized(threadLock) { reducer.recordsRequested = false }
+                    if (failure is CancellationException) throw failure
+                    return@launch
+                }
+            synchronized(threadLock) {
+                if (
+                    historyReducer === reducer && generation.get() == version &&
+                        threadGeneration.get() == threadVersion && reducer.mergeRecords(records)
+                )
+                    mutableState.update { it.copy(history = reducer.value()) }
+            }
+        }
     }
 
     private suspend fun dispatch(command: JsonObject) =
@@ -1127,7 +1174,9 @@ class T3Repository(
         payload: JsonObject,
         requiredScope: String? = null,
         expectedConnectionId: String? = null,
-    ): JsonElement = operation {
+        /** False when the caller reports a failure itself, where the user asked for the thing. */
+        publishError: Boolean = true,
+    ): JsonElement = operation(publishError) {
         val scopes = requiredToolScopes(method, payload)
         require(requiredScope == null || requiredScope in scopes) {
             "The requested permission does not match this operation."
@@ -1371,6 +1420,7 @@ class T3Repository(
             it.copy(
                 threadLoading = true,
                 subagents = JsonArray(emptyList()),
+                runlessWork = false,
                 hasOlderMessages = false,
                 historyLoading = false,
                 history = null,
@@ -1417,12 +1467,14 @@ class T3Repository(
                                 timeline = timeline,
                                 pendingRequests = requests,
                                 subagents = detail.subagents(),
+                                runlessWork = detail.runlessWorkActive(),
                                 hasOlderMessages =
                                     event.bool("hasMoreHistory") && historyCursor != null,
                                 historyRevision = it.historyRevision + 1,
                                 history = history.value(),
                             )
                         }
+                        requestRecords(id, version, threadVersion)
                     } else if (event.string("kind") == "event") {
                         val detail = projection ?: return@synchronized
                         detail.applyEvent(event)
@@ -1436,6 +1488,7 @@ class T3Repository(
                                 timeline = timeline,
                                 pendingRequests = requests,
                                 subagents = detail.subagents(),
+                                runlessWork = detail.runlessWorkActive(),
                                 history = updatedHistory ?: it.history,
                             )
                         }
@@ -1582,7 +1635,7 @@ class T3Repository(
         }
     }
 
-    private suspend fun <T> operation(action: suspend () -> T): T {
+    private suspend fun <T> operation(publishError: Boolean = true, action: suspend () -> T): T {
         val version = generation.get()
         return try {
             action().also {
@@ -1591,7 +1644,7 @@ class T3Repository(
                 }
             }
         } catch (error: Exception) {
-            if (error !is CancellationException)
+            if (publishError && error !is CancellationException)
                 mutableState.update {
                     if (generation.get() == version)
                         it.copy(error = error.message ?: "The request failed.")
@@ -1755,7 +1808,27 @@ internal fun parseThread(value: JsonObject, archived: Boolean): T3Thread {
         pendingRequest != null,
         value.long("pendingGuestMessageCount").toInt(),
         pendingRequest?.nullableString("kind"),
+        value.long("runningSubagentCount").toInt().coerceAtLeast(0),
+        childAwaitsUser(value, pendingRequest),
+        pendingRequest?.nullableString("createdAt"),
     )
+}
+
+/**
+ * The desktop's rule for a conversation under another that needs you. A side chat is yours
+ * alone, so whatever it asks, it asks you. A subagent needs you when it has a conversation of
+ * its own (a provider's built-in subagent asks on its parent instead), its run is live, and it
+ * waits on an approval or on a question only you may answer; its coordinator answers the others.
+ */
+private fun childAwaitsUser(value: JsonObject, request: JsonObject?): Boolean {
+    val kind = request?.string("kind") ?: return false
+    if (kind == "auth_refresh") return false
+    if (value.obj("lineage").bool("sideChat")) return true
+    if (kind == "user_input" && !request.bool("userOnly")) return false
+    if (value.obj("lineage").string("relationshipToParent") != "subagent") return false
+    if (value.nullableString("creationSource") == "provider") return false
+    return if (value.containsKey("activityRunStatus")) value.nullableString("activityRunStatus") != null
+    else value.string("status") in setOf("preparing", "starting", "running", "waiting")
 }
 
 internal fun parsePairingTarget(rawBaseUrl: String, rawCode: String): Pair<String, String> {

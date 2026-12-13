@@ -72,13 +72,35 @@ internal fun hiddenThreadIds(threads: List<T3Thread>, config: JsonObject?): Set<
     return threads.filter { isHidden(it.id) }.mapTo(hashSetOf(), T3Thread::id)
 }
 
+/**
+ * A question you chose to sleep on, as on the desktop: asked no later than the snooze, it waits
+ * for the wake time. One asked since, or one whose time is not known, wakes the conversation.
+ */
+internal fun T3Thread.questionSleptOn(): Boolean {
+    if (!hasPendingRuntimeRequest || pendingRequestKind != "user_input") return false
+    val slept = parsedInstant(snoozedAt) ?: return false
+    val asked = parsedInstant(pendingRequestAt) ?: return false
+    return !asked.isAfter(slept)
+}
+
 internal fun threadRaisedHand(thread: T3Thread): Boolean =
-    thread.hasPendingRuntimeRequest ||
+    (thread.hasPendingRuntimeRequest && !thread.questionSleptOn()) ||
+        // A subagent or a side chat of its that waits on you wakes it, as on the desktop.
+        thread.asksThroughChild() ||
         thread.pendingGuestMessageCount > 0 ||
         (thread.status == "failed" &&
             (thread.snoozedAt == null ||
                 (parsedInstant(thread.latestRunCompletedAt)
                     ?.isAfter(parsedInstant(thread.snoozedAt) ?: Instant.MIN) == true)))
+
+/**
+ * Whether the desktop takes a snooze. An approval of its own, a conversation under it that waits
+ * on you, or a message from a guest keeps it awake whatever you ask; a question can be slept
+ * on. Takes the thread as lists show it.
+ */
+internal fun threadCanSnooze(thread: T3Thread): Boolean =
+    (!thread.hasPendingRuntimeRequest || thread.pendingRequestKind == "user_input") &&
+        !thread.asksThroughChild() && thread.pendingGuestMessageCount == 0
 
 internal fun threadSnoozed(thread: T3Thread, now: Instant): Boolean =
     parsedInstant(thread.snoozedUntil)?.isAfter(now) == true && !threadRaisedHand(thread)

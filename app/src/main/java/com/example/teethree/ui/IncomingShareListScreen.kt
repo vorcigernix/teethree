@@ -39,7 +39,7 @@ fun IncomingShareListScreen(
         ) {
             if (staging)
                 item {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    AuroProgressLine(Modifier.fillMaxWidth())
                     Text("Preparing a shared draft…")
                 }
             if (shares.isEmpty() && !staging)

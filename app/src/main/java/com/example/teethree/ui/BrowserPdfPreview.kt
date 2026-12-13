@@ -65,7 +65,8 @@ internal fun BrowserPdfPreview(
             )
         else
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(error ?: "Loading PDF…", Modifier.padding(24.dp))
+                error?.let { Text(it, Modifier.padding(24.dp)) }
+                    ?: BusyLine("Loading PDF…", Modifier.padding(24.dp))
             }
     }
 }

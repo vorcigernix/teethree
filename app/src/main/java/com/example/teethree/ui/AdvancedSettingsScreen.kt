@@ -168,7 +168,7 @@ fun AdvancedSettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 if (error != null) Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
-                if (busy) Text("Saving…", style = MaterialTheme.typography.labelMedium)
+                if (busy) BusyLine("Saving…", style = MaterialTheme.typography.labelMedium)
                 if (page == SettingsPage.General) {
                     if (client != null) {
                         Text(

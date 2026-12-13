@@ -155,7 +155,6 @@ class ConnectionStatesTest {
                                             onRemoveAttachment = {},
                                             projectLabel = project?.title,
                                             modelLabel = "Codex · high",
-                                            voiceHint = "Tap to start a task  ·  hold to talk",
                                         )
                                     },
                                 )
@@ -249,6 +248,57 @@ class ConnectionStatesTest {
         compose.onNodeWithText("Can't reach devbox").assertIsDisplayed()
         compose.onNodeWithText("· Retry").assertIsDisplayed()
         compose.onNodeWithContentDescription("devbox, can't reach it").assertIsDisplayed()
+    }
+
+    @Test
+    fun unreachableRestsBetweenRetries() {
+        // A retry is scheduled: the app is only waiting, so nothing moves.
+        val link = link(LinkPhase.Unreachable)
+        show(link, connected = false)
+        compose.onNodeWithText("Can't reach devbox").assertIsDisplayed()
+        compose.onNodeWithTag("waiting-progress").assertDoesNotExist()
+        compose.onNodeWithTag("host-ring", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("host-dot", useUnmergedTree = true).assertIsDisplayed()
+        // The retry goes out: the thread and the ring show for as long as it is in flight.
+        link.info = link.info.copy(nextRetryAt = null)
+        compose.onNodeWithTag("waiting-progress").assertIsDisplayed()
+        compose.onNodeWithTag("host-ring", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("host-dot", useUnmergedTree = true).assertDoesNotExist()
+        // It failed and the next one is scheduled. Even a try that fails at once stays legible
+        // for a moment rather than flickering, then everything is back at rest.
+        link.info = link.info.copy(nextRetryAt = System.currentTimeMillis() + 30_000)
+        compose.onNodeWithTag("waiting-progress").assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(AttemptShownMs + 500)
+        compose.onNodeWithTag("waiting-progress").assertDoesNotExist()
+        compose.onNodeWithTag("host-ring", useUnmergedTree = true).assertDoesNotExist()
+        // Nothing left to retry on its own: still nothing moves, even with no retry scheduled.
+        link.info = link.info.copy(status = ConnectionStatus.Disconnected, nextRetryAt = null)
+        compose.onNodeWithText("Can't reach devbox").assertIsDisplayed()
+        compose.onNodeWithTag("waiting-progress").assertDoesNotExist()
+        compose.onNodeWithTag("host-ring", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun connectingBridgesShortPausesAndRestsInLongOnes() {
+        // A try is in flight: everything moves.
+        val link = link(LinkPhase.Connecting).apply { info = info.copy(nextRetryAt = null) }
+        show(link, connected = false)
+        compose.onNodeWithText("Connecting to devbox…").assertIsDisplayed()
+        compose.onNodeWithTag("waiting-progress").assertIsDisplayed()
+        compose.onNodeWithTag("host-ring", useUnmergedTree = true).assertIsDisplayed()
+        // It failed and the next try is two seconds off: not worth stopping for.
+        link.info = link.info.copy(nextRetryAt = System.currentTimeMillis() + 2_000)
+        compose.mainClock.advanceTimeBy(AttemptShownMs + 500)
+        compose.onNodeWithTag("waiting-progress").assertIsDisplayed()
+        // That try goes out and fails too; now the wait is long. The words still say
+        // connecting, but nothing moves until the next try.
+        link.info = link.info.copy(nextRetryAt = null)
+        compose.waitForIdle()
+        link.info = link.info.copy(nextRetryAt = System.currentTimeMillis() + 16_000)
+        compose.mainClock.advanceTimeBy(AttemptShownMs + 500)
+        compose.onNodeWithTag("waiting-progress").assertDoesNotExist()
+        compose.onNodeWithTag("host-ring", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Connecting to devbox…").assertIsDisplayed()
     }
 
     @Test

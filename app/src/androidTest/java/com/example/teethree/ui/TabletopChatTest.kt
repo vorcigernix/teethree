@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -107,8 +108,83 @@ class TabletopChatTest {
         compose.runOnIdle { assertEquals(listOf("accept"), responses) }
     }
 
+    private fun showTabletop(
+        shown: T3Thread,
+        steers: Boolean = false,
+        asking: String? = null,
+        onOpen: (() -> Unit)? = null,
+        backToParent: Boolean = false,
+        onBack: () -> Unit = {},
+    ) {
+        compose.setContent {
+            T3Theme(AppTheme.Dark) {
+                val hinge = with(androidx.compose.ui.platform.LocalDensity.current) { 470.dp.toPx() }
+                TabletopChat(
+                    hingeTop = hinge, hingeBottom = hinge, thread = shown, projectLabel = "showcase",
+                    modelLabel = "Codex · high", modeLabel = "Ask first", timeline = timeline,
+                    pendingRequests = emptyList(), draft = ComposerDraft(), busy = false,
+                    canOperate = true, onBack = onBack, onKeyboard = {}, onDraftChange = {}, onSend = {},
+                    onStop = {}, onRespond = { _, _ -> }, onAttach = {},
+                    steersFollowUps = steers, asking = asking, onOpenAsking = onOpen,
+                    backToParent = backToParent,
+                )
+            }
+        }
+    }
+
     @Test
-    fun spokenMessagesAreLabelledAndHandsFreeFoldsFinishedSteps() {
+    fun withItsOwnRunOverTheRunCardDoesNotPromiseToSteer() {
+        // The agent's run completed and a subagent carries on: what you say starts its next turn.
+        showTabletop(thread.copy(status = "completed", runningSubagentCount = 1), steers = true)
+        compose.onNodeWithText("1 subagent running").assertIsDisplayed()
+        compose.onNodeWithText("Talk to it. What you say starts its next turn.").assertIsDisplayed()
+    }
+
+    @Test
+    fun aRunThatFollowUpsSteerSaysSo() {
+        showTabletop(thread.copy(activeRunId = "run"), steers = true)
+        compose.onNodeWithText("Agent running").assertIsDisplayed()
+        compose.onNodeWithText("Talk to steer it. It hears you between steps.").assertIsDisplayed()
+    }
+
+    @Test
+    fun aRunThatFollowUpsWaitForSaysWhenItHearsYou() {
+        showTabletop(thread.copy(activeRunId = "run"))
+        compose.onNodeWithText("Talk to it. It hears you when this run ends.").assertIsDisplayed()
+    }
+
+    @Test
+    fun aSubagentThatNeedsYouTakesTheCardAndLeadsToIt() {
+        var opened = 0
+        showTabletop(
+            thread.copy(status = "completed", runningSubagentCount = 1),
+            asking = "Subagent needs you", onOpen = { opened++ },
+        )
+        // The work is blocked on you: that comes before "1 subagent running".
+        compose.onNodeWithText("Subagent needs you").assertIsDisplayed()
+        compose.onNodeWithText("1 subagent running").assertDoesNotExist()
+        compose.onNodeWithText("Open it").performClick()
+        compose.runOnIdle { assertEquals(1, opened) }
+    }
+
+    @Test
+    fun backSaysWhereItLeads() {
+        // From a subagent's own conversation, back is the conversation it works for.
+        var back = 0
+        showTabletop(thread, backToParent = true, onBack = { back++ })
+        compose.onNodeWithContentDescription("Back to conversations").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Back to the parent conversation").performClick()
+        compose.runOnIdle { assertEquals(1, back) }
+    }
+
+    @Test
+    fun backFromATaskLeadsToTheList() {
+        showTabletop(thread)
+        compose.onNodeWithContentDescription("Back to conversations").assertIsDisplayed()
+    }
+
+    @Test
+    fun spokenMessagesAreLabelledAndStepsFoldIntoOneLine() {
         SpokenMessages.record(
             InstrumentationRegistry.getInstrumentation().targetContext,
             timeline.first().text,
@@ -119,7 +195,6 @@ class TabletopChatTest {
                 ChatTimeline(
                     timeline,
                     Modifier.size(412.dp, 700.dp),
-                    collapseFinishedSteps = true,
                 )
             }
         }

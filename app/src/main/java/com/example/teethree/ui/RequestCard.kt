@@ -1,5 +1,6 @@
 package com.example.teethree.ui
 
+import androidx.compose.foundation.border
 import com.example.teethree.ui.adaptive.AdaptiveAlertDialog as AlertDialog
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -16,8 +17,6 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -90,26 +89,18 @@ internal fun RequestCard(
         }
     // The request carries the ongoing action, so it is rose resin with white type. Everything
     // inside reads the theme, so swap in white-on-resin colours rather than styling each control.
-    val base = MaterialTheme.colorScheme
-    val onResin = base.copy(
-        primary = Color.White,
-        onPrimary = ResinInk,
-        tertiary = Color.White,
-        onTertiary = ResinInk,
-        onSurface = Color.White,
-        onSurfaceVariant = Color.White.copy(alpha = .82f),
-        surfaceContainerHighest = Color(0x660B0C10),
-        secondaryContainer = Color.White,
-        onSecondaryContainer = ResinInk,
-        outline = Color.White.copy(alpha = .35f),
-        outlineVariant = Color.White.copy(alpha = .25f),
-    )
+    val onResin = resinColorScheme()
     val accent = Color.White
     MaterialTheme(colorScheme = onResin) {
     CompositionLocalProvider(LocalContentColor provides Color.White) {
         Column(
             Modifier.fillMaxWidth()
-                .auroFlow(Auro.Rose, cornerRadius = 36.dp, bevel = 18.dp, glowAlpha = .24f, glowBlur = 40.dp, glowOffset = 0.dp)
+                .auroFlow(
+                    Auro.Rose, cornerRadius = 36.dp, bevel = 20.dp,
+                    ambient = AmbientGlow(.85f, reachX = 98.dp, reachY = 116.dp),
+                    shadowAlpha = .4f, shadowBlur = 32.dp, shadowOffset = 14.dp,
+                )
+                .border(1.dp, Color(0x34FF7BA8), RoundedCornerShape(36.dp))
                 .padding(start = 22.dp, end = 18.dp, top = 18.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -450,7 +441,7 @@ internal fun ApprovalOption.confirmationOrNull(): ApprovalOption? = when {
 }
 
 /** Dark type on the white buttons that sit on resin. */
-private val ResinInk = Color(0xFF0B0C10)
+internal val ResinInk = Color(0xFF0B0C10)
 
 private fun requestKindLabel(kind: String): String = when {
     kind.contains("command") -> "shell command"

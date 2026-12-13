@@ -22,7 +22,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -223,11 +222,9 @@ fun SubscriptionUsageScreen(
                     provider.windows.forEach { window ->
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("${window.label} · ${window.remaining}% left")
-                            LinearProgressIndicator(
+                            MeterLine(
                                 progress = { window.remaining / 100f },
                                 modifier = Modifier.fillMaxWidth(),
-                                gapSize = 0.dp,
-                                drawStopIndicator = {},
                             )
                             Text(window.reset, style = MaterialTheme.typography.bodySmall)
                         }

@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Card
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -103,11 +102,11 @@ fun ProviderMaintenancePanel(
                 else "Not installed"
             )
             provider.policyReason?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            if (busy) Text("Sending request…", style = MaterialTheme.typography.bodySmall)
+            if (busy) BusyLine("Sending request…", style = MaterialTheme.typography.bodySmall)
             installation?.let { value ->
                 Text("Installation: ${value.phase}", style = MaterialTheme.typography.bodySmall)
                 if (value.active && value.totalBytes != null && value.totalBytes > 0)
-                    LinearProgressIndicator(
+                    AuroProgressLine(
                         progress = {
                             (value.downloadedBytes.toFloat() / value.totalBytes).coerceIn(0f, 1f)
                         },

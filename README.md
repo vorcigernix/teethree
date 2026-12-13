@@ -10,26 +10,32 @@ the same T3 Code environment on your desktop or server, so you can follow your c
 agents, answer them, and start new tasks from your phone, mostly by talking to it.
 
 <p align="center">
-  <img src="docs/screenshots/chats.png" width="250" alt="Chats: a request waiting on you in rose resin, one agent running, the rest done">
-  <img src="docs/screenshots/conversation-working.png" width="250" alt="A conversation while the agent works, with the live step bar above the composer">
-  <img src="docs/screenshots/approval-dark.png" width="250" alt="An approval request: a rose resin sheet with Deny and Approve">
+  <img src="docs/screenshots/chats.png" width="200" alt="Chats: a request you can approve from the list in rose resin, a running agent in violet, the rest done, and the composer sheet">
+  <img src="docs/screenshots/conversation-working.png" width="200" alt="A conversation while the agent works: the files it changed, and the composer sheet leading with the live step and Stop">
+  <img src="docs/screenshots/subagents.png" width="200" alt="A conversation running subagents: the composer sheet lists each one with what it is doing and how long it has run">
+  <img src="docs/screenshots/approval-dark.png" width="200" alt="An approval request: a rose resin sheet with Deny, Approve and a mic to answer by voice">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/listening.png" width="185" alt="Listening: the transcript and waveform on a violet resin sheet">
+  <img src="docs/screenshots/listening.png" width="185" alt="Listening: the transcript and waveform on a violet resin sheet, with the rest of the screen dimmed">
   <img src="docs/screenshots/keyboard-dark.png" width="185" alt="Keyboard composer in dark mode">
   <img src="docs/screenshots/inbox.png" width="185" alt="Inbox: only the chats waiting on you">
   <img src="docs/screenshots/settings.png" width="185" alt="Settings">
 </p>
 
-These screenshots show the app with demo conversations on an emulator. The interface is a quiet near-black; colour appears only on things that are happening right now. A request waiting on you is rose resin, and a running agent or a listening mic is violet. The resin flows slowly (a runtime shader on Android 13 and later) and goes still as soon as the action ends.
+These screenshots show the app with demo conversations on an emulator. The interface is a quiet near-black, and colour marks what is happening. A request waiting on you is rose resin, a running agent or a listening mic is violet, and the composer sheet you talk to is a deep, still violet. While something is going on the resin flows slowly (a runtime shader on Android 13 and later) and soft lights travel around its edge and spill onto the screen behind it. All of it goes still as soon as the action ends.
 
 ## What it does
 
 - **Conversations.** Browse chats grouped by what needs you, what's running and what's
   done. Read agent replies with Markdown and math, and reply to or steer a running agent.
+  Each turn shows its plan and the files it changed, with the diff a tap away.
+- **Subagents.** A task that has handed work to subagents stays running until they finish.
+  The conversation lists who is working on what and for how long, and a tap opens a
+  subagent's own conversation. When one of them stops to ask you something, its task moves
+  to what needs you and points at the one to answer.
 - **Approvals and questions.** Answer an agent's questions and approve or decline its
-  actions inline in the chat.
+  actions in the chat, or straight from the chat list.
 - **Voice first.** Tap to talk, hold for push-to-talk, or go hands-free and have replies
   read aloud. On Android 14 and newer it uses Google's speech service, the engine behind
   Gboard's voice typing.
@@ -51,8 +57,8 @@ These screenshots show the app with demo conversations on an emulator. The inter
 ## Supervising agents
 
 Open **Inbox** in Chats to see requests across environments. **Review in order** opens
-the first chat and advances when its pending requests clear. **Skip** leaves the request
-unanswered. **End review** keeps the current chat open. **Catch up** groups waiting and
+the first chat and advances once that chat no longer needs you: answered, snoozed or
+settled. **Skip** leaves the request unanswered. **End review** keeps the current chat open. **Catch up** groups waiting and
 running chats with runs that finished after you last viewed their conversations. The
 completion group requires both timestamps from the desktop.
 
@@ -87,6 +93,10 @@ per-file addition and deletion counts and collapse files as you finish reviewing
 
 The foldable screenshots above show the app with demo content on a foldable emulator.
 
+## Releases
+
+[CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
+
 ## Requirements
 
 - Android 12 (API 31) or newer. Android 17 asks for local-network access when you connect
@@ -112,8 +122,8 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 `:app:assembleRelease` builds an optimized APK signed with the debug key, so it installs
 over a debug build without losing data. Use a real signing key before publishing it.
 
-Material 3 is pinned to `1.5.0-rc01`, ahead of the Compose BOM, for the Expressive
-components such as the wavy progress indicator. See `gradle/libs.versions.toml`.
+Material 3 is pinned to `1.5.0-rc01`, ahead of the Compose BOM, which still resolves an
+alpha of 1.5. See `gradle/libs.versions.toml`.
 
 ## Configuration
 

@@ -14,7 +14,6 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -114,6 +113,15 @@ internal fun linkPhase(
         else -> LinkPhase.Unreachable
     }
 
+/**
+ * Whether the app is trying to reach the desktop right now, as opposed to waiting for its next
+ * try. The connection loop schedules its next retry ([nextRetryAt]) the moment a round of tries
+ * has failed and clears it when the next round starts, so a try is in flight exactly while the
+ * link is down, something is still retrying, and no retry is scheduled.
+ */
+internal fun linkAttempting(phase: LinkPhase, status: ConnectionStatus, nextRetryAt: Long?): Boolean =
+    phase.offline && status != ConnectionStatus.Disconnected && nextRetryAt == null
+
 /** What the repository and view model know about the link, without the ticking clock. */
 @Immutable
 internal data class LinkInfo(
@@ -152,6 +160,10 @@ internal class LinkUi(retry: () -> Unit, help: () -> Unit) {
 
     val phase: LinkPhase
         get() = linkPhase(info.status, info.offlineSince, now, info.syncing)
+
+    /** A connection attempt is in flight; see [linkAttempting]. */
+    val attempting: Boolean
+        get() = linkAttempting(phase, info.status, info.nextRetryAt)
 }
 
 internal val LocalLink = compositionLocalOf<LinkUi?> { null }
@@ -219,6 +231,7 @@ internal fun ConnectionStatusLine(
     }
     val phase = link.phase
     val waiting = rememberLinkWaiting()
+    val attempting = rememberLinkAttempting()
     // Syncing only shows when the wait was visible; a fast connect goes straight to normal.
     var waited by remember { mutableStateOf(false) }
     if (waiting) waited = true
@@ -263,12 +276,17 @@ internal fun ConnectionStatusLine(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    CircularProgressIndicator(
-                        Modifier.size(11.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        strokeWidth = 1.5.dp,
-                        trackColor = Color.Transparent,
-                    )
+                    // One slot for the mark, so the words never shift when it changes. The ring
+                    // turns while a try is in flight (the app's own or one you tapped) and while
+                    // syncing; between tries it rests as a dot, rose once it is a call for you.
+                    Box(Modifier.size(11.dp), contentAlignment = Alignment.Center) {
+                        when {
+                            shown == StatusLine.Syncing || attempting ->
+                                AuroSpinner(size = 11.dp, strokeWidth = 1.5.dp)
+                            unreachable -> Box(Modifier.size(8.dp).background(Energy.RoseInk, CircleShape))
+                            else -> Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.outline, CircleShape))
+                        }
+                    }
                     Text(
                         when (shown) {
                             StatusLine.Syncing -> "Syncing…"
@@ -286,7 +304,7 @@ internal fun ConnectionStatusLine(
                             "· Retry",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = Energy.RoseInk,
                             maxLines = 1,
                         )
                 }
@@ -299,7 +317,7 @@ private enum class StatusLine { Normal, Saved, Connecting, Syncing, Unreachable 
 
 private val EmphasizedDecelerate = androidx.compose.animation.core.CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 
-/** The desktop as an avatar: a green dot when live, a thin progress ring while connecting. */
+/** The desktop as an avatar: a green dot when live, a ring of travelling light while connecting. */
 @Composable
 internal fun HostIndicator(onClick: () -> Unit, modifier: Modifier = Modifier, label: String? = null) {
     val link = LocalLink.current
@@ -332,14 +350,15 @@ internal fun HostIndicator(onClick: () -> Unit, modifier: Modifier = Modifier, l
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                val waiting = rememberLinkWaiting()
+                // The ring turns only while a try is in flight; between tries the dot rests.
+                val attempting = rememberLinkAttempting()
                 val dot by animateColorAsState(
                     if (phase == LinkPhase.Online) T3Colors.success
                     else MaterialTheme.colorScheme.outline,
                     tween(250),
                     label = "host-dot",
                 )
-                if (!waiting)
+                if (!attempting)
                     Box(
                         Modifier.align(Alignment.BottomEnd)
                             .padding(end = 6.dp, bottom = 6.dp)
@@ -350,16 +369,11 @@ internal fun HostIndicator(onClick: () -> Unit, modifier: Modifier = Modifier, l
                             .testTag("host-dot")
                     )
                 androidx.compose.animation.AnimatedVisibility(
-                    waiting,
+                    attempting,
                     enter = fadeIn(tween(200)),
                     exit = fadeOut(tween(150)),
                 ) {
-                    CircularProgressIndicator(
-                        Modifier.size(44.dp).testTag("host-ring"),
-                        color = MaterialTheme.colorScheme.primary,
-                        strokeWidth = 2.dp,
-                        trackColor = Color.Transparent,
-                    )
+                    AuroSpinner(Modifier.testTag("host-ring"), size = 44.dp, strokeWidth = 2.dp)
                 }
             }
         }
@@ -591,8 +605,12 @@ internal fun ConnectionHelpSheet(
                 }
             }
             Text(
-                info.nextRetryAt?.let { "Auto-retrying · next in ${elapsedShort(it - now + 999)}" }
-                    ?: "Trying now…",
+                when {
+                    info.nextRetryAt != null ->
+                        "Auto-retrying · next in ${elapsedShort(info.nextRetryAt - now + 999)}"
+                    info.status == ConnectionStatus.Disconnected -> "Not retrying on its own"
+                    else -> "Trying now…"
+                },
                 Modifier.fillMaxWidth().padding(bottom = 16.dp),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -521,6 +521,10 @@ class ProtocolTest {
         var shellId = ""
         val thread =
             """{"id":"thread","projectId":"project","title":"Fixture","status":"idle","modelSelection":{"instanceId":"replay","model":"showcase"},"activeRunId":null,"updatedAt":"2026-11-04T00:00:00Z"}"""
+        // Saved and ready, by a run from before the snapshot's window.
+        val windowedCheckpoint =
+            """{"id":"last","scopeId":"scope","runId":"before","appRunOrdinal":6,"status":"ready","capturedAt":"2026-11-03T00:00:00Z","files":[]}"""
+        val recordRequests = java.util.concurrent.CopyOnWriteArrayList<JsonObject>()
         server.dispatcher =
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse =
@@ -641,13 +645,19 @@ class ProtocolTest {
                                                     webSocket.send(
                                                         """{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":{"threads":[${if (archived) thread else ""}]}}}"""
                                                     )
+                                                "orchestration.getThreadProjection" -> {
+                                                    recordRequests += frame.obj("payload")
+                                                    webSocket.send(
+                                                        """{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":{"runs":[{"id":"before","ordinal":6,"status":"completed"}],"checkpoints":[$windowedCheckpoint]}}}"""
+                                                    )
+                                                }
                                                 "orchestration.subscribeThread" ->
                                                     if (frame.obj("payload").string("threadId") == "other")
                                                         webSocket.send(
                                                             """{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","projection":$queuedProjection}]}"""
                                                         )
                                                     else webSocket.send(
-                                                        """{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","projection":{"visibleTurnItems":[{"sourceThreadId":"thread","sourceItemId":"reply","visibility":"local","item":{"id":"reply","type":"assistant_message","text":"Existing reply"}}]},"historyCursor":"one","hasMoreHistory":true}]}"""
+                                                        """{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","projection":{"checkpoints":[$windowedCheckpoint],"visibleTurnItems":[{"sourceThreadId":"thread","sourceItemId":"reply","visibility":"local","item":{"id":"reply","type":"assistant_message","text":"Existing reply"}}]},"historyCursor":"one","hasMoreHistory":true}]}"""
                                                     )
                                                 "orchestration.dispatchCommand" -> {
                                                     if (frame.obj("payload").string("type") == "runtime-request.respond") {
@@ -755,6 +765,13 @@ class ProtocolTest {
             repository.selectThread("thread")
             val loaded = readySnapshot.await()
             assertEquals("Existing reply", loaded.timeline.single().text)
+            // Nothing in the snapshot says how that checkpoint's run ended, so its changes are
+            // not offered on its word alone: the conversation's records are asked for, once.
+            val recorded =
+                kotlinx.coroutines.withTimeout(5_000) {
+                    repository.state.first { it.history?.reviewable?.isNotEmpty() == true }
+                }
+            assertEquals(listOf("last" to 6L), recorded.history?.reviewable?.map { it.id to it.turnCount })
             val approval = ThreadProjection(Json.parseToJsonElement(queuedProjection).jsonObject, 0)
                 .pendingRequests().single()
             val reply = com.example.teethree.PendingReply("test", "other", approval, "accept")
@@ -781,6 +798,11 @@ class ProtocolTest {
             assertFailsWith<IOException> { repository.loadOlder() }
             assertEquals(paged.historyRevision, repository.state.value.historyRevision)
             assertFalse(repository.state.value.historyLoading)
+            // Earlier pages do not ask for the records again.
+            assertEquals(
+                listOf("""{"threadId":"thread","fields":["runs","checkpoints"],"omitCheckpointFiles":true}"""),
+                recordRequests.map { it.toString() },
+            )
             val family = repository.fetchThreadFamily("child-0")
             assertEquals(301, family.size)
             assertTrue(repository.state.value.threads.any { it.id == "child-0" })

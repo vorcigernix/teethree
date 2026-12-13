@@ -1,5 +1,6 @@
 package com.example.teethree.ui
 
+import com.example.teethree.data.isWorking
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -98,6 +99,10 @@ internal fun WorkspaceTaskComposer(
     val draftKey = "${target?.connectionId.orEmpty()}:new"
     val draft = app.drafts[draftKey] ?: ComposerDraft()
     val canConfigure = target != null && "orchestration:operate" in scopes && !app.busy
+    // The list's orb answers for every task on it: it flows and glows while any agent works or
+    // waits on you. It stays violet either way; the rose belongs to the card that is asking.
+    val anyLive = current.connectionStatus == ConnectionStatus.Connected &&
+        current.threads.any { !it.archived && (it.needsAttention || it.isWorking()) }
     TaskComposer(
         draft,
         editorKey = draftKey,
@@ -127,13 +132,13 @@ internal fun WorkspaceTaskComposer(
         onModelOptions = onConfigure,
         onModeOptions = onConfigure,
         placeholder = "Describe a task for the agent…",
+        energy = if (anyLive) EnergyMode.Working else EnergyMode.Idle,
         submitDescription = "Configure and start task",
         textFieldTag = "new-task-quick-composer",
         projectLabel =
             listOfNotNull(project?.title, source?.label?.takeIf { showEnvironment })
                 .joinToString(" · ")
                 .ifEmpty { null },
-        voiceHint = "Tap to start a task  ·  hold to talk",
         voiceTarget = VoiceTarget.NewTask,
         onAddContext = onAddContext.takeIf { foreground },
         onRemoveContext = { if (foreground) model.removeComposerContext(null, it) },
@@ -370,7 +375,6 @@ internal fun NewConversationScreen(
                 submitDescription = "Start task",
                 textFieldTag = "new-task-composer",
                 projectLabel = project?.title,
-                voiceHint = "Tap to start a task  ·  hold to talk",
                 voiceTarget = VoiceTarget.NewTask,
             )
         },
@@ -436,7 +440,10 @@ internal fun NewConversationScreen(
                     Icon(Icons.Default.ExpandMore, null)
                 }
                 if (defaultsLoading)
-                    Text("Reading project defaults…", style = MaterialTheme.typography.bodySmall)
+                    BusyLine(
+                        "Reading project defaults…",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 defaultsError?.let {
                     Text(
                         it,

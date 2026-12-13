@@ -2,7 +2,9 @@ package com.example.teethree.ui
 
 import com.example.teethree.data.ConnectionStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConnectionStatusTest {
@@ -21,6 +23,23 @@ class ConnectionStatusTest {
         assertEquals(LinkPhase.Unreachable, phase(downFor = 30_000))
         // Nothing will retry on its own.
         assertEquals(LinkPhase.Unreachable, phase(ConnectionStatus.Disconnected, downFor = 0))
+    }
+
+    @Test
+    fun indicatorsOnlyMoveWhileATryIsInFlight() {
+        val retrying = ConnectionStatus.Reconnecting
+        // Moving while a try is out, resting once the next one is scheduled: the same in the
+        // first thirty seconds as after them.
+        assertTrue(linkAttempting(LinkPhase.Connecting, ConnectionStatus.Connecting, nextRetryAt = null))
+        assertTrue(linkAttempting(LinkPhase.Connecting, retrying, nextRetryAt = null))
+        assertFalse(linkAttempting(LinkPhase.Connecting, retrying, nextRetryAt = start + 16_000))
+        assertTrue(linkAttempting(LinkPhase.Unreachable, retrying, nextRetryAt = null))
+        assertFalse(linkAttempting(LinkPhase.Unreachable, retrying, nextRetryAt = start + 30_000))
+        // Nothing retries on its own, so nothing moves.
+        assertFalse(linkAttempting(LinkPhase.Unreachable, ConnectionStatus.Disconnected, nextRetryAt = null))
+        // Connected is not an attempt.
+        assertFalse(linkAttempting(LinkPhase.Syncing, ConnectionStatus.Connected, nextRetryAt = null))
+        assertFalse(linkAttempting(LinkPhase.Online, ConnectionStatus.Connected, nextRetryAt = null))
     }
 
     @Test

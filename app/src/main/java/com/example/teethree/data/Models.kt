@@ -76,6 +76,20 @@ data class T3Thread(
     val hasPendingRuntimeRequest: Boolean = false,
     val pendingGuestMessageCount: Int = 0,
     val pendingRequestKind: String? = null,
+    /** Subagents working for this task right now, as the desktop counts them. */
+    val runningSubagentCount: Int = 0,
+    /**
+     * A subagent with a conversation of its own, or a side chat, that has stopped to ask you
+     * something. The request is on this thread, which no list shows: its parent has to say so.
+     */
+    val childAwaitsUser: Boolean = false,
+    /** When its pending request was made: a question older than a snooze does not end it. */
+    val pendingRequestAt: String? = null,
+    /**
+     * Set where lists are built, never by the desktop: a subagent or a side chat under it waits
+     * on you, whatever it asks itself.
+     */
+    val childAsks: Boolean = false,
 )
 
 @Serializable
@@ -113,7 +127,25 @@ data class TimelineItem(
     val mcpApp: NativeMcpApp? = null,
     val searchEntryId: String? = null,
     val context: JsonObject? = null,
+    /** A user message sent into a turn that was already running; it does not open a turn. */
+    val steer: Boolean = false,
+    /**
+     * The files a checkpoint or a file change covers. The desktop sends line counts with a turn's
+     * checkpoint, and with single changes only from some providers; it never sends the diff.
+     */
+    val files: List<ChangedFile> = emptyList(),
+    /** Sent with a checkpoint that lists only the first of its files: what all of them add up to. */
+    val filesTotal: ChangedTotals? = null,
+    /** The run an item belongs to. One turn can hold several: background work wakes the agent again. */
+    val runId: String? = null,
+    /** On a checkpoint item: the checkpoint, for asking the desktop what exactly it saved. */
+    val checkpointId: String? = null,
 )
+
+@Serializable
+data class ChangedFile(val path: String, val additions: Int? = null, val deletions: Int? = null)
+
+@Serializable data class ChangedTotals(val count: Int, val additions: Int, val deletions: Int)
 
 @Serializable
 data class UserQuestion(
@@ -152,6 +184,8 @@ data class RepositoryState(
     val timeline: List<TimelineItem> = emptyList(),
     val pendingRequests: List<RuntimeRequest> = emptyList(),
     val subagents: JsonArray = JsonArray(emptyList()),
+    /** The open conversation is a provider's own subagent, and it is working right now. */
+    val runlessWork: Boolean = false,
     val scopes: Set<String> = emptySet(),
     val error: String? = null,
     val threadLoading: Boolean = false,

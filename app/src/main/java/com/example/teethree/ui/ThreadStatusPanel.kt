@@ -22,14 +22,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.teethree.data.ConnectionStatus
 import com.example.teethree.data.T3Repository
 import com.example.teethree.data.T3Thread
 import com.example.teethree.data.ThreadStatusTools
-import com.example.teethree.data.activeSubagent
+import com.example.teethree.data.activityLabel
 import com.example.teethree.data.array
 import com.example.teethree.data.bool
 import com.example.teethree.data.hiddenThreadIds
@@ -40,9 +39,12 @@ import com.example.teethree.data.parsedInstant
 import com.example.teethree.data.providerManagedChild
 import com.example.teethree.data.string
 import com.example.teethree.data.subagentStopTarget
+import com.example.teethree.data.threadCanSnooze
 import com.example.teethree.data.threadSnoozeChoices
 import com.example.teethree.data.threadSnoozed
 import com.example.teethree.data.threadWakeUnseen
+import com.example.teethree.data.watchesPullRequest
+import com.example.teethree.data.withSubagentRequests
 import com.example.teethree.ui.adaptive.AdaptiveAlertDialog as AlertDialog
 import java.time.Duration
 import java.time.Instant
@@ -84,7 +86,14 @@ fun ThreadStatusPanel(
         if (state.selectedThreadId == thread.id) state.subagents.filterIsInstance<JsonObject>()
         else emptyList()
     val tasks = thread.pendingBackgroundTasks.filterIsInstance<JsonObject>()
-    val snoozed = threadSnoozed(thread, now)
+    // As the lists show it: a subagent of its that waits on you wakes it and is what it says.
+    val shown = remember(state.threads, thread) {
+        state.threads.withSubagentRequests().firstOrNull { it.id == thread.id } ?: thread
+    }
+    val snoozed = threadSnoozed(shown, now)
+    // A watched pull request is not work: the desktop has nothing to stop there.
+    val stoppable = thread.activeRunId != null || thread.runningSubagentCount > 0 ||
+        tasks.any { !it.watchesPullRequest() }
     val woke = threadWakeUnseen(thread, now)
     val hidden = hiddenThreadIds(state.threads + family.orEmpty(), state.serverConfig)
     val goal = thread.goal
@@ -132,10 +141,8 @@ fun ThreadStatusPanel(
                     Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        thread.status.replaceFirstChar(Char::uppercase),
-                        style = MaterialTheme.typography.titleSmall,
-                    )
+                    // The same words as the chat list and the conversation's header.
+                    Text(shown.activityLabel(), style = MaterialTheme.typography.titleSmall)
                     if (providerManagedChild(thread))
                         Text(
                             "This agent is managed by its provider. Its transcript is read only; approvals and Stop remain available."
@@ -148,7 +155,7 @@ fun ThreadStatusPanel(
                             Text("Open parent conversation")
                         }
                     }
-                    if (busy) Text("Updating…", style = MaterialTheme.typography.bodySmall)
+                    if (busy) BusyLine("Updating…", style = MaterialTheme.typography.bodySmall)
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     if (snoozed) Text("Snoozed until ${thread.snoozedUntil}")
@@ -180,20 +187,17 @@ fun ThreadStatusPanel(
                                     now = Instant.now()
                                     snoozing = true
                                 },
-                                enabled =
-                                    canOperate &&
-                                        !thread.hasPendingRuntimeRequest &&
-                                        thread.pendingGuestMessageCount == 0,
+                                enabled = canOperate && threadCanSnooze(shown),
                             ) {
                                 Text("Snooze…")
                             }
                     }
-                    if (thread.activeRunId != null || tasks.isNotEmpty())
+                    if (stoppable)
                         TextButton(
                             onClick = { action { tools.stop(thread) } },
                             enabled = canOperate,
                         ) {
-                            Text(if (tasks.isNotEmpty()) "Stop background work" else "Stop agent")
+                            Text(if (thread.activeRunId == null) "Stop background work" else "Stop agent")
                         }
                     if (
                         thread.latestRunStopRequested &&

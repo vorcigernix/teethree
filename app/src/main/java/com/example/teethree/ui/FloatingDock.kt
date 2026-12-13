@@ -81,6 +81,9 @@ internal fun FloatingDockLayout(
     content: @Composable BoxScope.(bottomPadding: Dp) -> Unit,
 ) {
     val host = LocalDockHost.current
+    // The dock is drawn by the host, outside this screen, but its live surfaces still belong to
+    // this screen's light: carry the stage over with the content.
+    val ambient = LocalAmbientStage.current
     if (host != null) {
         val present = dock != null
         // Hand the host a fresh wrapper on every composition. Compose keeps one lambda object for
@@ -88,7 +91,9 @@ internal fun FloatingDockLayout(
         // never tells the host that what the dock shows changed: it stayed frozen in its first
         // state, e.g. every action disabled from a chat opened while still connecting.
         SideEffect {
-            if (dock != null) host.slots[slot] = { dock() } else host.slots.remove(slot)
+            if (dock != null)
+                host.slots[slot] = { CompositionLocalProvider(LocalAmbientStage provides ambient) { dock() } }
+            else host.slots.remove(slot)
         }
         DisposableEffect(host, slot) { onDispose { host.slots.remove(slot) } }
         Box(modifier) { content(if (present) host.height else 0.dp) }
