@@ -140,7 +140,7 @@ fun SettingsScreen(
                 }
                 item {
                     Text(
-                        "Uses the app’s blue color palette in light or dark mode.",
+                        "Uses the app’s neutral palette in light or dark mode.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

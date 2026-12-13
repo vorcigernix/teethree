@@ -1,5 +1,11 @@
 package com.example.teethree.ui
 
+import androidx.compose.foundation.border
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.unit.sp
 import android.os.SystemClock
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -94,11 +100,11 @@ internal data class DockChip(
 )
 
 internal enum class VoiceTarget(val caption: String, val keyboardLabel: String) {
-    NewTask("new task", "New task"),
+    NewTask("new task", "Start a task"),
     Reply("reply", "Reply"),
-    Offline("queued reply", "Queue reply"),
+    Offline("queued reply", "Queue a reply"),
     Approval("answering approval", "Reply"),
-    Steering("steering current run", "Steer agent"),
+    Steering("steering current run", "Steer the agent"),
 }
 
 internal val LocalCompactDock = androidx.compose.runtime.compositionLocalOf { false }
@@ -126,6 +132,8 @@ internal fun VoiceDock(
     sendDescription: String = "Send",
     compactListening: Boolean = false,
     compactLabel: String = "Listening…",
+    /** An action is under way (the agent works or waits on you): the mic turns to resin. */
+    live: Boolean = false,
     topContent: @Composable ColumnScope.() -> Unit = {},
 ) {
     val pushToTalk = rememberPushToTalk(voice)
@@ -146,6 +154,7 @@ internal fun VoiceDock(
                     voice,
                     target,
                     onEdit = { voice.finish(VoiceFinish.Edit) },
+                    chips = chips,
                 )
             else ->
                 IdleDock(
@@ -163,6 +172,7 @@ internal fun VoiceDock(
                     onSend,
                     sendEnabled,
                     sendDescription,
+                    live,
                     topContent,
                 )
         }
@@ -185,6 +195,7 @@ private fun IdleDock(
     onSend: (() -> Unit)?,
     sendEnabled: Boolean,
     sendDescription: String,
+    live: Boolean,
     topContent: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -192,11 +203,11 @@ private fun IdleDock(
     Surface(
         color = Color.Transparent,
         contentColor = colors.onSurface,
-        shape = RoundedCornerShape(32.dp),
-        modifier = Modifier.agentPanel(32.dp).fillMaxWidth().testTag("voice-dock"),
+        shape = RoundedCornerShape(36.dp),
+        modifier = Modifier.agentPanel(36.dp).fillMaxWidth().testTag("voice-dock"),
     ) {
         Column(
-            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            Modifier.padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -235,22 +246,39 @@ private fun IdleDock(
                 IconButton(onClick = onAttach, enabled = attachEnabled) {
                     Icon(Icons.Outlined.Add, "Attach image or file", Modifier.size(26.dp))
                 }
-                Row(
+                // The words are the keyboard: tap them to type. The line under them names where
+                // the message goes, or how to answer by voice while a request waits.
+                val context = chips.joinToString(" · ") { it.label }
+                val subline = when {
+                    voice.error != null -> voice.error
+                    target == VoiceTarget.Approval -> hint
+                    target == VoiceTarget.Steering -> "It keeps working while you talk"
+                    compact -> null
+                    else -> context.ifBlank { hint }
+                }
+                Column(
                     Modifier.weight(1f).heightIn(min = 48.dp)
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable(onClick = onKeyboard)
-                        .padding(horizontal = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .semantics(mergeDescendants = true) { contentDescription = "Type instead" }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 ) {
-                    Icon(Icons.Outlined.Keyboard, "Type instead", Modifier.size(21.dp),
-                        tint = colors.onSurfaceVariant)
                     Text(
                         if (draftPreview.isNotBlank()) "Edit draft" else target.keyboardLabel,
-                        style = MaterialTheme.typography.titleMedium,
+                        fontSize = 16.sp,
+                        color = colors.onSurface.copy(alpha = .85f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (subline != null)
+                        Text(
+                            subline,
+                            fontSize = 12.sp,
+                            color = if (voice.error != null) colors.error else colors.outline,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                 }
                 VoiceHeroButton(
                     Icons.Default.Mic,
@@ -262,112 +290,142 @@ private fun IdleDock(
                         onStartVoice(true)
                     },
                     onHoldEnd = pushToTalk::release,
-                    buttonSize = if (compact) 48.dp else 56.dp,
-                    haloSize = if (compact) 56.dp else 66.dp,
-                    corner = 32.dp,
+                    buttonSize = if (compact) 48.dp else 54.dp,
+                    haloSize = if (compact) 52.dp else 58.dp,
+                    corner = 27.dp,
                     iconSize = 26.dp,
+                    resin = live,
                     modifier = Modifier.testTag("voice-mic"),
                 )
             }
-            if (!compact && chips.isNotEmpty())
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    chips.forEach { ContextChip(it) }
-                }
-            if (voice.error != null || (!compact && draftPreview.isBlank())) Text(
-                voice.error ?: hint,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (voice.error != null) colors.error else colors.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(bottom = 2.dp),
-            )
         }
     }
 }
 
 @Composable
-internal fun ListeningPanel(voice: VoiceInput, target: VoiceTarget, onEdit: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        color = Color.Transparent,
-        contentColor = colors.onSurface,
-        shape = RoundedCornerShape(32.dp),
-        modifier =
-            Modifier.agentPanel(32.dp).fillMaxWidth().testTag("voice-listening"),
-    ) {
+internal fun ListeningPanel(
+    voice: VoiceInput,
+    target: VoiceTarget,
+    chips: List<DockChip> = emptyList(),
+    onEdit: () -> Unit,
+) {
+    val onResin = Color.White
+    CompositionLocalProvider(LocalContentColor provides onResin) {
         Column(
-            Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+            Modifier.fillMaxWidth()
+                .auroFlow(Auro.Violet, cornerRadius = 40.dp, bevel = 20.dp,
+                    glowAlpha = .4f, glowBlur = 48.dp, glowOffset = 0.dp)
+                .testTag("voice-listening")
+                .padding(start = 24.dp, end = 22.dp, top = 22.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(Modifier.size(8.dp).background(colors.error, CircleShape))
-                Text(
-                    "Listening",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Box(Modifier.size(9.dp).dropShadow(CircleShape, Shadow(8.dp, RecordingRed.copy(alpha = .67f)))
+                    .background(RecordingRed, CircleShape))
+                Text("Listening", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     "· ${target.caption}",
                     Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurfaceVariant,
+                    fontSize = 14.sp,
+                    color = onResin.copy(alpha = .69f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     elapsedLabel(voice.startedAt),
-                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 14.sp,
                     fontFamily = T3MonoFontFamily,
-                    color = colors.onSurfaceVariant,
+                    color = onResin.copy(alpha = .82f),
                 )
             }
             LiveTranscript(voice)
-            Box(Modifier.fillMaxWidth().height(62.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().height(52.dp), contentAlignment = Alignment.Center) {
                 Waveform(
                     voice.levels,
                     barWidth = 4.dp,
                     gap = 4.dp,
-                    maxHeight = 40.dp,
+                    maxHeight = 44.dp,
                     minHeight = 6.dp,
-                    color = colors.primary,
+                    color = onResin,
                     spectrum = true,
                 )
             }
+            if (chips.isNotEmpty())
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    chips.forEach { chip ->
+                        Row(
+                            Modifier.height(32.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(ResinPill)
+                                .border(1.dp, onResin.copy(alpha = .18f), RoundedCornerShape(18.dp))
+                                .padding(start = 10.dp, end = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(chip.icon, null, Modifier.size(16.dp), tint = onResin.copy(alpha = .82f))
+                            Text(chip.label, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                        }
+                    }
+                }
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                LabeledCircleButton(Icons.Default.Close, "Cancel", "Discard what you said") {
-                    voice.cancel()
+                ResinPillButton(Icons.Default.Close, "Cancel", "Discard what you said") { voice.cancel() }
+                ResinPillButton(Icons.Outlined.Edit, "Edit", "Edit before sending", onEdit)
+                Row(
+                    Modifier.weight(1f).height(56.dp)
+                        .clip(CircleShape)
+                        .background(onResin)
+                        .clickable(role = Role.Button) { voice.finish(VoiceFinish.Send) }
+                        .semantics(mergeDescendants = true) { contentDescription = "Send now" }
+                        .testTag("voice-send"),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.ArrowUpward, null, Modifier.size(22.dp), tint = ResinInkDark)
+                    Text("Send", Modifier.padding(start = 6.dp), color = ResinInkDark,
+                        fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 }
-                VoiceHeroButton(
-                    Icons.Default.ArrowUpward,
-                    "Send now",
-                    enabled = true,
-                    onTap = { voice.finish(VoiceFinish.Send) },
-                    buttonSize = 62.dp,
-                    haloSize = 74.dp,
-                    iconSize = 30.dp,
-                    modifier = Modifier.testTag("voice-send"),
-                )
-                LabeledCircleButton(Icons.Outlined.Edit, "Edit text", "Edit before sending", onEdit)
             }
             Text(
-                "Pause to send  ·  say “cancel” to discard",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
+                "Pause to send · say “cancel” to discard",
+                Modifier.fillMaxWidth(),
+                fontSize = 12.sp,
+                color = onResin.copy(alpha = .78f),
                 textAlign = TextAlign.Center,
             )
         }
+    }
+}
+
+private val RecordingRed = Color(0xFFFF4F6D)
+private val ResinPill = Color(0x9908071A)
+private val ResinInkDark = Color(0xFF0B0C10)
+
+@Composable
+private fun ResinPillButton(icon: ImageVector, label: String, description: String, onClick: () -> Unit) {
+    Row(
+        Modifier.height(56.dp)
+            .clip(CircleShape)
+            .background(ResinPill)
+            .border(1.dp, Color.White.copy(alpha = .18f), CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) { contentDescription = description }
+            .padding(start = 14.dp, end = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(icon, null, Modifier.size(20.dp), tint = Color.White)
+        Text(label, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -380,12 +438,15 @@ private fun LiveTranscript(voice: VoiceInput) {
         Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(scroll),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        val style = MaterialTheme.typography.headlineSmall
+        val style = MaterialTheme.typography.headlineSmall.copy(
+            fontSize = 27.sp, lineHeight = 32.sp, fontWeight = FontWeight.Medium,
+        )
+        val ink = LocalContentColor.current
         if (voice.transcript.isEmpty() && voice.partial.isEmpty())
-            Text("Go ahead, I'm listening…", style = style, color = colors.onSurfaceVariant)
+            Text("Go ahead, I'm listening…", style = style, color = ink.copy(alpha = .7f))
         if (voice.transcript.isNotEmpty())
-            Text(voice.transcript, style = style, color = colors.onSurface)
-        if (voice.partial.isNotEmpty()) Text(voice.partial, style = style, color = colors.onSurfaceVariant)
+            Text(voice.transcript, style = style, color = ink)
+        if (voice.partial.isNotEmpty()) Text(voice.partial, style = style, color = ink.copy(alpha = .7f))
     }
 }
 
@@ -395,10 +456,12 @@ private fun LiveVoiceBar(voice: VoiceInput, label: String, onKeyboard: () -> Uni
     val colors = MaterialTheme.colorScheme
     Surface(
         color = Color.Transparent,
-        contentColor = colors.onSurface,
+        contentColor = Color.White,
         shape = RoundedCornerShape(36.dp),
         modifier =
-            Modifier.agentPanel(36.dp).fillMaxWidth().testTag("voice-live-bar"),
+            Modifier.fillMaxWidth()
+                .auroFlow(Auro.Violet, cornerRadius = 36.dp, bevel = 16.dp, glowAlpha = .3f, glowBlur = 32.dp, glowOffset = 0.dp)
+                .testTag("voice-live-bar"),
     ) {
         Row(
             Modifier.height(72.dp).padding(horizontal = 8.dp),
@@ -426,15 +489,15 @@ private fun LiveVoiceBar(voice: VoiceInput, label: String, onKeyboard: () -> Uni
             }
             Box(
                 Modifier.size(56.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(colors.onSurface)
+                    .clip(CircleShape)
+                    .background(Color.White)
                     .clickable(role = Role.Button, onClickLabel = "Send now") {
                         voice.finish(VoiceFinish.Send)
                     }
                     .semantics { contentDescription = "Listening. Tap to send now" },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Default.GraphicEq, null, Modifier.size(28.dp), tint = colors.surface)
+                Icon(Icons.Default.GraphicEq, null, Modifier.size(28.dp), tint = ResinInkDark)
             }
         }
     }
@@ -567,6 +630,7 @@ internal fun VoiceHeroButton(
     haloSize: Dp = 112.dp,
     corner: Dp = 32.dp,
     iconSize: Dp = 40.dp,
+    resin: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
@@ -581,8 +645,11 @@ internal fun VoiceHeroButton(
             modifier
                 .size(buttonSize)
                 .scale(scale)
-                .clip(shape)
-                .background(if (enabled) colors.onSurface else colors.onSurface.copy(.12f))
+                .then(
+                    if (resin && enabled)
+                        Modifier.auroFlow(Auro.Orb, corner, bevel = 10.dp, glowAlpha = .5f, glowBlur = 24.dp, glowOffset = 4.dp)
+                    else Modifier.clip(shape).background(if (enabled) colors.onSurface else colors.onSurface.copy(.12f))
+                )
                 .semantics {
                     role = Role.Button
                     contentDescription = description
@@ -630,7 +697,11 @@ internal fun VoiceHeroButton(
                 icon,
                 null,
                 Modifier.size(iconSize),
-                tint = if (enabled) colors.surface else colors.onSurface.copy(alpha = 0.38f),
+                tint = when {
+                    resin && enabled -> Color.White
+                    enabled -> colors.surface
+                    else -> colors.onSurface.copy(alpha = 0.38f)
+                },
             )
         }
     }

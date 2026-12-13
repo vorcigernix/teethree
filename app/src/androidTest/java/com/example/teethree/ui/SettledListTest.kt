@@ -126,7 +126,7 @@ class SettledListTest {
         ))
         compose.onNodeWithText("Inbox").performClick()
         compose.onNodeWithText("Choose runtime").assertIsDisplayed()
-        compose.onNodeWithText("Answer a question · showcase").assertIsDisplayed()
+        compose.onNodeWithText("Answer a question").assertIsDisplayed()
         compose.onNodeWithText("Fixed parser").assertDoesNotExist()
         compose.onNodeWithText("Catch up").performClick()
         compose.onNodeWithText("Fixed parser").assertIsDisplayed()

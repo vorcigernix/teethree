@@ -56,7 +56,8 @@ class VoiceDockTest {
         val dock = compose.onNodeWithTag("voice-dock").assertIsDisplayed()
         val bounds = dock.getUnclippedBoundsInRoot()
         assertTrue(bounds.bottom - bounds.top <= 164.dp)
-        compose.onNodeWithText("Tap to talk  ·  hold for push-to-talk").assertIsDisplayed()
+        // The line under the prompt names where the message goes.
+        compose.onNodeWithText("showcase · Codex · high · Ask first").assertIsDisplayed()
         compose.onNodeWithContentDescription("Type instead").performClick()
         compose.runOnIdle { assertFalse(voiceMode.value) }
         compose.onNodeWithTag("chat-composer").assertIsDisplayed()

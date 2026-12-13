@@ -104,6 +104,11 @@ internal fun TaskComposer(
     workspaceCommands: Boolean = false,
     editorKey: String = textFieldTag,
     readDraft: () -> ComposerDraft = { draft },
+    /**
+     * Replaces the idle voice dock, e.g. with a request that waits on you. It gets a way to start a
+     * spoken answer (null when voice is unavailable); while listening, the listening sheet shows.
+     */
+    takeover: (@Composable (startVoice: (() -> Unit)?) -> Unit)? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -173,6 +178,12 @@ internal fun TaskComposer(
         val levels = activeVoice.levels
         if (levels.isEmpty()) 0f else levels.takeLast(3).average().toFloat()
     }
+    if (inputMode.voice && editable && takeover != null && !activeVoice.listening) {
+        Column(modifier.then(glow).fillMaxWidth()) {
+            takeover(if (activeVoice.available && voiceEnabled) ({ beginVoice(false) }) else null)
+        }
+        return
+    }
     if (inputMode.voice && editable) {
         Column(modifier.then(glow).fillMaxWidth()) {
             VoiceDock(
@@ -211,6 +222,7 @@ internal fun TaskComposer(
                 sendDescription = submitDescription,
                 compactListening = compactListening,
                 compactLabel = compactListeningLabel,
+                live = energy != EnergyMode.Idle,
                 topContent = {
                     AttachmentStrip(draft.attachments, attachmentRemovalEnabled, onRemoveAttachment)
                     ComposerContextStrip(draft.context, attachmentRemovalEnabled, onRemoveContext)

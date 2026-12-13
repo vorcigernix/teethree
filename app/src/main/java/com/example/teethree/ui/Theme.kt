@@ -41,12 +41,12 @@ enum class AppTheme {
 }
 
 @OptIn(ExperimentalTextApi::class)
-// Google Sans Flex (SIL OFL, licenses/GoogleSansFlex-OFL.txt): the AI-era Google type family.
+// Figtree (SIL OFL, licenses/Figtree-OFL.txt): a friendly geometric sans with open counters.
 val T3UiFontFamily =
     FontFamily(
         listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold).map {
             Font(
-                R.font.google_sans_flex,
+                R.font.figtree,
                 weight = it,
                 variationSettings = FontVariation.Settings(FontVariation.weight(it.weight)),
             )
@@ -84,7 +84,7 @@ private data class StatusColors(
 private val LightSuccessSeeds =
     listOf(Color(0xFF3B6939), Color.White, Color(0xFFBCF0B4), Color(0xFF0B390B))
 private val DarkSuccessSeeds =
-    listOf(Color(0xFFA1D599), Color(0xFF0F390D), Color(0xFF245023), Color(0xFFBCF0B4))
+    listOf(Color(0xFF6FD6A8), Color(0xFF0B2A1E), Color(0xFF173D2E), Color(0xFFB6F0D4))
 // Warning, container, on-container. Used for "trying to reconnect", between fine and failed.
 private val LightWarningSeeds = listOf(Color(0xFF7C5800), Color(0xFFFFDEA6), Color(0xFF5E4200))
 private val DarkWarningSeeds = listOf(Color(0xFFF5BF48), Color(0xFF5E4200), Color(0xFFFFDEA6))
@@ -312,24 +312,25 @@ fun T3Theme(
         }
     val context = LocalContext.current
     val view = LocalView.current
-    // A muted grayscale framework: every control is ink on neutral surfaces, so colour is left
-    // for one job, the agent's energy (see AgentEnergy.kt). Only error keeps the system's hue.
-    // The configuration key picks up palette changes delivered without recreating the activity.
+    // A cool near-black framework (light mode mirrors it): every control is ink on neutral
+    // surfaces, so colour is left for one job, the agent's energy (see AgentEnergy.kt and
+    // AuroFlow.kt). Only error keeps the system's hue. The configuration key picks up palette
+    // changes delivered without recreating the activity.
     val configuration = LocalConfiguration.current
     val colorScheme =
         remember(dark, context, configuration) {
             val system = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
             fun neutral(day: Long, night: Long) = Color(if (dark) night else day)
-            val surface = neutral(0xFFFFFFFF, 0xFF131314)
-            val ink = neutral(0xFF1F1F1F, 0xFFE3E3E3)
-            val inkVariant = neutral(0xFF444746, 0xFFC4C7C5)
-            val raised = neutral(0xFFE9EEF6, 0xFF282A2C)
+            val surface = neutral(0xFFFAFAFC, 0xFF0B0C10)
+            val ink = neutral(0xFF14161C, 0xFFECEEF3)
+            val inkVariant = neutral(0xFF5A6070, 0xFF9AA0AE)
+            val raised = neutral(0xFFE8EAF0, 0xFF1D2029)
             system.copy(
                 primary = ink,
                 onPrimary = surface,
                 primaryContainer = raised,
                 onPrimaryContainer = ink,
-                inversePrimary = neutral(0xFFE3E3E3, 0xFF1F1F1F),
+                inversePrimary = neutral(0xFFECEEF3, 0xFF14161C),
                 secondary = inkVariant,
                 onSecondary = surface,
                 secondaryContainer = raised,
@@ -341,21 +342,21 @@ fun T3Theme(
                 background = surface,
                 onBackground = ink,
                 surface = surface,
-                surfaceVariant = neutral(0xFFF0F4F9, 0xFF1E1F20),
+                surfaceVariant = neutral(0xFFF1F2F6, 0xFF14161C),
                 surfaceTint = Color.Transparent,
-                surfaceBright = surface,
-                surfaceDim = neutral(0xFFDDE3EA, 0xFF0E0E0F),
-                surfaceContainerLowest = neutral(0xFFFFFFFF, 0xFF0E0E0F),
-                surfaceContainerLow = neutral(0xFFF8FAFD, 0xFF1B1B1C),
-                surfaceContainer = neutral(0xFFF0F4F9, 0xFF1E1F20),
+                surfaceBright = neutral(0xFFFFFFFF, 0xFF191C24),
+                surfaceDim = neutral(0xFFE2E4EA, 0xFF08090C),
+                surfaceContainerLowest = neutral(0xFFFFFFFF, 0xFF08090C),
+                surfaceContainerLow = neutral(0xFFF5F6F9, 0xFF101217),
+                surfaceContainer = neutral(0xFFF1F2F6, 0xFF14161C),
                 surfaceContainerHigh = raised,
-                surfaceContainerHighest = neutral(0xFFDDE3EA, 0xFF333537),
+                surfaceContainerHighest = neutral(0xFFDDE0E8, 0xFF262A35),
                 onSurface = ink,
                 onSurfaceVariant = inkVariant,
-                inverseSurface = neutral(0xFF303030, 0xFFE3E3E3),
-                inverseOnSurface = neutral(0xFFF2F2F2, 0xFF1F1F1F),
-                outline = neutral(0xFF747775, 0xFF8E918F),
-                outlineVariant = neutral(0xFFC4C7C5, 0xFF444746),
+                inverseSurface = neutral(0xFF14161C, 0xFFECEEF3),
+                inverseOnSurface = neutral(0xFFECEEF3, 0xFF14161C),
+                outline = neutral(0xFF8A90A0, 0xFF6B7180),
+                outlineVariant = neutral(0xFFDADDE5, 0xFF1F2128),
             )
         }
     val statusColors = remember(colorScheme, dark) { statusColors(colorScheme, dark) }

@@ -42,6 +42,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.example.teethree.data.ApprovalOption
 import com.example.teethree.data.RuntimeRequest
 
@@ -54,7 +72,10 @@ internal fun RequestCard(
     voiceHints: Boolean = false,
     spokenLabels: Boolean = false,
     onAnswerFocus: (Boolean) -> Unit = {},
+    /** Starts a spoken answer ("allow", "no", or a reply). Shown as a mic beside the choices. */
+    onVoiceReply: (() -> Unit)? = null,
 ) {
+    var alwaysAllow by remember(request.id) { mutableStateOf(false) }
     var confirmation by remember(request) { mutableStateOf<ApprovalOption?>(null) }
     // An answered card leaves while its field may still hold focus; bring the dock back.
     val latestFocus by rememberUpdatedState(onAnswerFocus)
@@ -67,29 +88,71 @@ internal fun RequestCard(
                 }
             )
         }
-    // Neutral surface for the large card; tertiary only as an accent, so a light
-    // tertiary palette (e.g. yellow) never floods the chat or washes out text.
-    val accent = MaterialTheme.colorScheme.tertiary
-    Card(
-        colors =
-            CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            ),
-        shape = RoundedCornerShape(24.dp),
-    ) {
+    // The request carries the ongoing action, so it is rose resin with white type. Everything
+    // inside reads the theme, so swap in white-on-resin colours rather than styling each control.
+    val base = MaterialTheme.colorScheme
+    val onResin = base.copy(
+        primary = Color.White,
+        onPrimary = ResinInk,
+        tertiary = Color.White,
+        onTertiary = ResinInk,
+        onSurface = Color.White,
+        onSurfaceVariant = Color.White.copy(alpha = .82f),
+        surfaceContainerHighest = Color(0x660B0C10),
+        secondaryContainer = Color.White,
+        onSecondaryContainer = ResinInk,
+        outline = Color.White.copy(alpha = .35f),
+        outlineVariant = Color.White.copy(alpha = .25f),
+    )
+    val accent = Color.White
+    MaterialTheme(colorScheme = onResin) {
+    CompositionLocalProvider(LocalContentColor provides Color.White) {
         Column(
-            Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.fillMaxWidth()
+                .auroFlow(Auro.Rose, cornerRadius = 36.dp, bevel = 18.dp, glowAlpha = .24f, glowBlur = 40.dp, glowOffset = 0.dp)
+                .padding(start = 22.dp, end = 18.dp, top = 18.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val question = request.questions.isNotEmpty()
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(
+                    if (question) Icons.AutoMirrored.Outlined.HelpOutline else Icons.Outlined.Shield,
+                    null,
+                    Modifier.size(16.dp),
+                    tint = Color.White.copy(alpha = .82f),
+                )
+                Text(
+                    if (question) "Question" else "Ask first · ${requestKindLabel(request.kind)}",
+                    color = Color.White.copy(alpha = .82f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
             Text(
-                if (request.questions.isEmpty()) "Your approval is needed"
-                else "Your agent has a question",
-                style = MaterialTheme.typography.titleMedium,
+                when {
+                    question -> "Your agent has a question"
+                    request.kind.contains("command") -> "Run this command?"
+                    request.kind.contains("file") -> "Apply these changes?"
+                    else -> "Your approval is needed"
+                },
+                color = Color.White,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 29.sp,
             )
             if (request.prompt.isNotBlank())
                 SelectionContainer {
-                    Text(request.prompt, style = MaterialTheme.typography.bodyMedium)
+                    if (!question && request.kind.contains("command"))
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .background(Color(0xB80B0C10), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("$", color = Color.White.copy(alpha = .5f), fontSize = 14.sp, fontFamily = T3MonoFontFamily)
+                            Text(request.prompt, color = Color.White, fontSize = 14.sp, fontFamily = T3MonoFontFamily)
+                        }
+                    else Text(request.prompt, color = Color.White.copy(alpha = .85f), fontSize = 13.sp, lineHeight = 18.sp)
                 }
             request.questions.forEach { question ->
                 Text(question.prompt, style = MaterialTheme.typography.labelLarge)
@@ -161,7 +224,37 @@ internal fun RequestCard(
                 if (confirmation == null) onRespond(request.id, option.decision)
             }
             // Decline first, the one-time allow last and filled, as on the design's card.
-            val options = request.options.sortedBy { approvalRank(it.decision) }
+            val sorted = request.options.sortedBy { approvalRank(it.decision) }
+            // A standing allow ("for this session" or "always") becomes a switch beside Approve,
+            // so the row keeps two clear choices. It still asks for confirmation when used.
+            val once = sorted.firstOrNull { it.decision == "accept" }
+            val standing = sorted.firstOrNull { it.decision == "acceptForSession" }
+                ?: sorted.firstOrNull { it.decision == "acceptAlways" }
+            val options = if (once != null && standing != null) sorted - standing else sorted
+            if (once != null && standing != null)
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(standing.label, Modifier.weight(1f), color = Color.White, fontSize = 13.sp)
+                    Switch(
+                        checked = alwaysAllow,
+                        onCheckedChange = { alwaysAllow = it },
+                        enabled = enabled,
+                        modifier = Modifier.testTag("always-allow"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = ResinInk,
+                            checkedTrackColor = Color.White,
+                            uncheckedThumbColor = Color.White.copy(alpha = .75f),
+                            uncheckedTrackColor = Color(0xA80B0C10),
+                            uncheckedBorderColor = Color.White.copy(alpha = .25f),
+                        ),
+                    )
+                }
+            val pick: (ApprovalOption) -> Unit = { option ->
+                choose(if (option == once && alwaysAllow && standing != null) standing else option)
+            }
             val spoken =
                 options.mapNotNull { option ->
                     approvalKeyword(option.decision)?.takeIf { option.warning == null }
@@ -174,7 +267,7 @@ internal fun RequestCard(
                             approvalKeyword(option.decision)?.takeIf { option.warning == null },
                             primary = option.decision == "accept",
                             enabled = enabled,
-                            onClick = { choose(option) },
+                            onClick = { pick(option) },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -190,39 +283,66 @@ internal fun RequestCard(
                     }
                 FlowRow(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
+                    // Two or three choices share the row, the one-time allow widest; more wrap.
+                    maxItemsInEachRow =
+                        if (options.size <= 3) options.size.coerceAtLeast(1) + (if (onVoiceReply != null) 1 else 0)
+                        else Int.MAX_VALUE,
                 ) {
+                    if (onVoiceReply != null)
+                        Box(
+                            Modifier.size(52.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xA80B0C10))
+                                .clickable(enabled = enabled, onClick = onVoiceReply)
+                                .semantics { contentDescription = "Answer by voice" }
+                                .testTag("request-voice"),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(Icons.Default.Mic, null, Modifier.size(24.dp), tint = Color.White) }
                     options.forEach { option ->
+                        val share = if (options.size <= 3)
+                            Modifier.weight(if (option.decision == "accept") 1.7f else 1f) else Modifier
                         when (option.decision) {
                             "accept" ->
                                 Button(
-                                    onClick = { choose(option) },
+                                    onClick = { pick(option) },
                                     enabled = enabled,
+                                    modifier = share.height(52.dp),
+                                    contentPadding = PaddingValues(horizontal = 18.dp),
                                     colors =
                                         ButtonDefaults.buttonColors(
-                                            containerColor = MaterialTheme.colorScheme.tertiary,
-                                            contentColor = MaterialTheme.colorScheme.onTertiary,
+                                            containerColor = Color.White,
+                                            contentColor = ResinInk,
+                                            disabledContainerColor = Color.White.copy(alpha = .4f),
+                                            disabledContentColor = ResinInk.copy(alpha = .6f),
                                         ),
                                 ) {
-                                    Text(option.label)
+                                    Icon(Icons.Outlined.Check, null, Modifier.size(20.dp))
+                                    Text(option.label, Modifier.padding(start = 6.dp), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             "decline",
                             "cancel" ->
-                                TextButton(
-                                    onClick = { choose(option) },
+                                Button(
+                                    onClick = { pick(option) },
                                     enabled = enabled,
+                                    modifier = share.height(52.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
                                     colors =
-                                        ButtonDefaults.textButtonColors(
-                                            contentColor = MaterialTheme.colorScheme.tertiary
+                                        ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xA80B0C10),
+                                            contentColor = Color.White,
+                                            disabledContainerColor = Color(0x660B0C10),
+                                            disabledContentColor = Color.White.copy(alpha = .5f),
                                         ),
                                 ) {
-                                    Text(option.label)
+                                    Text(option.label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             else ->
                                 OutlinedButton(
-                                    onClick = { choose(option) },
+                                    onClick = { pick(option) },
                                     enabled = enabled,
+                                    modifier = share.height(52.dp),
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary),
                                     colors =
                                         ButtonDefaults.outlinedButtonColors(
@@ -236,6 +356,7 @@ internal fun RequestCard(
                 }
             }
         }
+    }
     }
     confirmation?.let { option ->
         AlertDialog(
@@ -326,4 +447,14 @@ internal fun ApprovalOption.confirmationOrNull(): ApprovalOption? = when {
     decision == "acceptForSession" -> copy(warning = "Allow this action for the rest of the session?")
     decision == "acceptAlways" -> copy(warning = "Allow this action for future requests too?")
     else -> null
+}
+
+/** Dark type on the white buttons that sit on resin. */
+private val ResinInk = Color(0xFF0B0C10)
+
+private fun requestKindLabel(kind: String): String = when {
+    kind.contains("command") -> "shell command"
+    kind.contains("file") -> "file changes"
+    kind.isBlank() -> "request"
+    else -> kind.replace('_', ' ').replace('-', ' ')
 }

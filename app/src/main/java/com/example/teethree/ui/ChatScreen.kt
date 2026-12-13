@@ -53,6 +53,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.background
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -174,21 +176,31 @@ fun ChatScreen(
                         containerColor = canvasColor
                     ),
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        AgentMark(26.dp)
-                        Column {
-                            Text(
-                                thread.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            // While connecting, the status takes the subtitle's place; no extra height.
-                            ConnectionStatusLine {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            thread.title,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = 22.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        // While connecting, the status takes the subtitle's place; no extra height.
+                        ConnectionStatusLine {
+                            val waitingOnYou = pendingRequests.isNotEmpty()
+                            val working = thread.activeRunId != null
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (connected && (waitingOnYou || working))
+                                    Box(Modifier.size(8.dp).background(
+                                        if (waitingOnYou) Energy.RoseInk else Energy.VioletInk, CircleShape))
                                 Text(
-                                    thread.modelSelection.model,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    when {
+                                        connected && waitingOnYou -> "Needs your OK · ${thread.modelSelection.model}"
+                                        connected && working -> "Running · ${thread.modelSelection.model}"
+                                        else -> thread.modelSelection.model
+                                    },
+                                    fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                 )
@@ -324,11 +336,20 @@ fun ChatScreen(
         var answeringInCard by remember { mutableStateOf(false) }
         val timelineList = rememberLazyListState()
         val compactDock = LocalClientAppearance.current.compactChats || pendingRequests.isNotEmpty()
+        // In voice mode the first request takes the composer's place, as one sheet with the mic
+        // beside its choices. Typing users keep the keyboard composer and see it in the chat.
+        val dockRequest = pendingRequests.firstOrNull()?.takeIf { inputMode.voice && composerEditable }
+        val respondable: (com.example.teethree.data.RuntimeRequest) -> Boolean = { request ->
+            (canOperate || canQueue) && !busy && request.canRespond &&
+                pendingReplies.none { it.request.id == request.id }
+        }
         val dock: @Composable () -> Unit = {
-            if (answeringInCard) Spacer(Modifier.fillMaxWidth())
+            if (answeringInCard && dockRequest == null) Spacer(Modifier.fillMaxWidth())
             else Column(Modifier.fillMaxWidth()) {
-                if (thread.activeRunId != null && connected)
-                    RunningPill(canOperate, onStop, pendingRequests.isEmpty())
+                if (thread.activeRunId != null && connected) {
+                    if (pendingRequests.isEmpty()) LiveStepBar(timeline, canOperate, onStop)
+                    else RunningPill(canOperate, onStop, active = false)
+                }
                 androidx.compose.runtime.CompositionLocalProvider(
                     LocalCompactDock provides (compactDock || timelineList.isScrollInProgress)
                 ) {
@@ -405,6 +426,25 @@ fun ChatScreen(
                         compactListeningLabel =
                             if (approval != null && connected) "Listening for your answer…"
                             else "Listening…",
+                        takeover = dockRequest?.let { request ->
+                            { startVoice ->
+                                key(request.id) {
+                                    Box(Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 4.dp)
+                                        .testTag("request-dock")) {
+                                        RequestCard(
+                                            request,
+                                            respondable(request),
+                                            onRespond,
+                                            onAnswer,
+                                            voiceHints = false,
+                                            spokenLabels = handsFree,
+                                            onAnswerFocus = { answeringInCard = it },
+                                            onVoiceReply = startVoice,
+                                        )
+                                    }
+                                }
+                            }
+                        },
                     )
                 }
                 if (!canOperate && connected)
@@ -477,16 +517,16 @@ fun ChatScreen(
                     onLoadThrough = onLoadThrough,
                     bottomPadding = dockPadding + 12.dp,
                     footer =
-                        if (pendingRequests.isNotEmpty() || queued.isNotEmpty() || pendingReplies.isNotEmpty())
+                        if (pendingRequests.any { it != dockRequest } || queued.isNotEmpty() || pendingReplies.isNotEmpty())
                             ({
                                 Column(
                                     Modifier.fillMaxWidth()
                                         .padding(
-                                            top = if (pendingRequests.isEmpty()) 0.dp else TimelineBlockGap
+                                            top = if (pendingRequests.none { it != dockRequest }) 0.dp else TimelineBlockGap
                                         ),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    pendingRequests.forEach { request ->
+                                    pendingRequests.filter { it != dockRequest }.forEach { request ->
                                         key(request.id) {
                                             // Usable while connecting too; the reply waits for the link.
                                             RequestCard(
@@ -614,6 +654,59 @@ private fun QueuedBubble(
             if (!sending) {
                 if (failed && connected) TextButton(onClick = onRetry) { Text("Retry") }
                 TextButton(onClick = { confirmDrop = true }) { Text("Remove") }
+            }
+        }
+    }
+}
+
+/**
+ * The live step bar above the composer while the agent works: violet resin that names what the
+ * agent is doing right now, with Stop at hand.
+ */
+@Composable
+private fun LiveStepBar(timeline: List<TimelineItem>, canStop: Boolean, onStop: () -> Unit) {
+    val lastUser = timeline.indexOfLast { it.type == "user" }
+    val steps = timeline.drop(lastUser + 1).filter { it.type != "user" && it.type != "assistant" }
+    val latest = steps.lastOrNull()?.let { item ->
+        val (verb, detail) = stepLabel(item)
+        listOfNotNull(verb.takeIf { it.isNotBlank() }, detail).joinToString(" ")
+    }?.takeIf { it.isNotBlank() }
+    val streaming = timeline.lastOrNull()?.let { it.type == "assistant" && it.streaming } == true
+    val title = when {
+        streaming -> "Writing a reply"
+        latest != null -> latest
+        else -> "Working"
+    }
+    val detail = if (steps.isEmpty()) "Agent running" else "Agent running · step ${steps.size}"
+    Row(
+        Modifier.fillMaxWidth()
+            .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 2.dp)
+            .auroFlow(Auro.Violet, cornerRadius = 28.dp, bevel = 14.dp, glowAlpha = .25f, glowBlur = 28.dp, glowOffset = 6.dp)
+            .semantics(mergeDescendants = true) {}
+            .padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        AgentMark(22.dp, tint = Color(0xFF9FE9F5))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(detail, color = Color.White.copy(alpha = .75f), fontSize = 12.sp, maxLines = 1)
+        }
+        Surface(
+            onClick = onStop,
+            enabled = canStop,
+            shape = CircleShape,
+            color = Color(0xD008071A),
+            contentColor = Color.White,
+        ) {
+            Row(
+                Modifier.height(40.dp).padding(start = 12.dp, end = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Default.Stop, "Stop agent", Modifier.size(18.dp))
+                Text("Stop", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }

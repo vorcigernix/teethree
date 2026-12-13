@@ -955,15 +955,13 @@ class T3Repository(
         Unit
     }
 
-    /** Fetch a bounded snapshot without changing the open conversation or its subscription. */
-    internal suspend fun deliverReply(reply: com.example.teethree.PendingReply): Boolean {
-        require(connectionId == reply.connectionId)
-        val session = requireOperate()
+    /** A bounded snapshot of any thread, without changing the open conversation or its subscription. */
+    private suspend fun boundedProjection(session: EffectRpcClient, threadId: String): ThreadProjection {
         val snapshot = kotlinx.coroutines.CompletableDeferred<JsonObject>()
         val subscription = session.subscribe(
             "orchestration.subscribeThread",
             buildJsonObject {
-                put("threadId", reply.threadId)
+                put("threadId", threadId)
                 put("acceptBoundedSnapshot", true)
             },
             onError = { snapshot.completeExceptionally(it) },
@@ -974,11 +972,21 @@ class T3Repository(
         } finally {
             session.unsubscribe(subscription)
         }
-        val detail = ThreadProjection(
+        return ThreadProjection(
             event.obj("projection"), event.long("snapshotSequence"),
             event.nullableString("latestLocalTurnOrdinal")?.toLongOrNull(),
             event.containsKey("historyCursor"),
         )
+    }
+
+    /** What a thread in the list is waiting on, so it can be answered without opening it. */
+    internal suspend fun peekPendingRequests(threadId: String): List<RuntimeRequest> =
+        boundedProjection(requireOperate(), threadId).pendingRequests()
+
+    internal suspend fun deliverReply(reply: com.example.teethree.PendingReply): Boolean {
+        require(connectionId == reply.connectionId)
+        val session = requireOperate()
+        val detail = boundedProjection(session, reply.threadId)
         val current = detail.pendingRequests().firstOrNull { it.id == reply.request.id }
         if (current != reply.request) return false
         check(connectionId == reply.connectionId && requireOperate() === session)

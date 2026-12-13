@@ -512,10 +512,8 @@ private fun TimelineRow(
             Surface(
                 color =
                     if (user) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
-                shape =
-                    if (spokenMs != null) RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp)
-                    else if (user) RoundedCornerShape(20.dp)
-                    else RectangleShape,
+                // Your messages hang from the right edge, the tail corner pointing at the dock.
+                shape = if (user) RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp) else RectangleShape,
                 modifier =
                     Modifier.padding(start = if (user) 32.dp else 0.dp).widthIn(max = 840.dp),
             ) {
@@ -528,8 +526,8 @@ private fun TimelineRow(
                                 else item.text)
                                 .ifEmpty { if (item.streaming) "Working…" else "" },
                             Modifier.padding(
-                                    start = if (user) 12.dp else 0.dp,
-                                    end = if (user) 12.dp else 0.dp,
+                                    start = if (user) 16.dp else 0.dp,
+                                    end = if (user) 16.dp else 0.dp,
                                     top = if (spokenMs != null) 4.dp else if (user) 12.dp else 0.dp,
                                     bottom = if (user) 12.dp else 0.dp,
                                 )

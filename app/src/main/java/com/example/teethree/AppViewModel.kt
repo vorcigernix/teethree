@@ -25,6 +25,7 @@ import com.example.teethree.data.ClipboardTarget
 import com.example.teethree.data.ComposerContextSelection
 import com.example.teethree.data.ComposerDraft
 import com.example.teethree.data.ConnectionStatus
+import com.example.teethree.data.RuntimeRequest
 import com.example.teethree.data.ContextClipboardImporter
 import com.example.teethree.data.EnvironmentTools
 import com.example.teethree.data.IncomingShareImporter
@@ -129,7 +130,12 @@ data class AppState(
     val sendingReply: String? = null,
     val sendingQueue: String? = null,
     val failedQueues: Set<String> = emptySet(),
+    /** What each waiting thread on the active connection asks, so the list can answer it. */
+    val listRequests: Map<String, ListRequest> = emptyMap(),
 )
+
+/** A waiting thread's request as of [stamp] (the thread's updatedAt). */
+data class ListRequest(val connectionId: String, val stamp: String, val request: RuntimeRequest)
 
 @OptIn(kotlinx.coroutines.FlowPreview::class)
 class AppViewModel(application: Application, private val savedState: SavedStateHandle) :
@@ -230,6 +236,42 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
         )
 
     init {
+        // Peek at what each waiting thread asks (a bounded snapshot each, the open chat untouched),
+        // so a simple approval can be answered from the chat list. Refetched when a thread changes.
+        viewModelScope.launch {
+            repository.state
+                .map { st ->
+                    if (st.connectionStatus == ConnectionStatus.Connected && st.shellReady &&
+                        "orchestration:operate" in st.scopes)
+                        st.threads.filter { it.needsAttention && !it.archived }
+                            .associate { it.id to it.updatedAt }
+                    else emptyMap()
+                }
+                .distinctUntilChanged()
+                .collectLatest { waiting ->
+                    val owner = repository.connectionId
+                    mutableState.update { current ->
+                        current.copy(listRequests = current.listRequests.filter { (id, entry) ->
+                            entry.connectionId == owner && waiting[id] == entry.stamp
+                        })
+                    }
+                    if (owner == null) return@collectLatest
+                    for ((id, stamp) in waiting) {
+                        if (state.value.listRequests[id] != null) continue
+                        val request = try {
+                            repository.peekPendingRequests(id).firstOrNull { it.canRespond }
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            null
+                        } ?: continue
+                        if (repository.connectionId != owner) return@collectLatest
+                        mutableState.update {
+                            it.copy(listRequests = it.listRequests + (id to ListRequest(owner, stamp, request)))
+                        }
+                    }
+                }
+        }
         cloud.beforeSignOut = awareness::beforeSignOut
         viewModelScope.launch {
             combine(
@@ -1743,6 +1785,23 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
 
     fun answer(threadId: String, requestId: String, answers: Map<String, List<String>>) =
         reply(threadId, requestId, answers = answers)
+
+    /**
+     * Answer a request from the chat list without opening the chat. It goes through the reply
+     * outbox, which re-reads the thread first and drops the reply if the request changed.
+     */
+    fun respondFromList(threadId: String, request: RuntimeRequest, decision: String) {
+        val owner = state.value.activeConnectionId ?: return
+        if (repository.connectionId != owner || !request.canRespond) return
+        if (state.value.pendingReplies.any {
+            it.connectionId == owner && it.threadId == threadId && it.request.id == request.id
+        }) return
+        mutableState.update {
+            it.copy(pendingReplies = it.pendingReplies + PendingReply(owner, threadId, request, decision))
+        }
+        draftWrites.trySend(Unit)
+        if (live()) retryDelivery()
+    }
 
     private fun live() = repository.state.value.let {
         it.connectionStatus == ConnectionStatus.Connected && it.shellReady

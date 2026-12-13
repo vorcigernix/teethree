@@ -10,12 +10,19 @@ the same T3 Code environment on your desktop or server, so you can follow your c
 agents, answer them, and start new tasks from your phone, mostly by talking to it.
 
 <p align="center">
-  <img src="docs/screenshots/agent-chats.png" width="250" alt="Chats with a live activity summary and the voice dock">
-  <img src="docs/screenshots/agent-approval-dark.png" width="250" alt="Reviewing a request with the compact voice dock in dark mode">
-  <img src="docs/screenshots/agent-keyboard.png" width="250" alt="Keyboard composer and request controls in dark mode">
+  <img src="docs/screenshots/chats.png" width="250" alt="Chats: a request waiting on you in rose resin, one agent running, the rest done">
+  <img src="docs/screenshots/conversation-working.png" width="250" alt="A conversation while the agent works, with the live step bar above the composer">
+  <img src="docs/screenshots/approval-dark.png" width="250" alt="An approval request: a rose resin sheet with Deny and Approve">
 </p>
 
-These phone screenshots show the Android app running with demo conversations on an emulator.
+<p align="center">
+  <img src="docs/screenshots/listening.png" width="185" alt="Listening: the transcript and waveform on a violet resin sheet">
+  <img src="docs/screenshots/keyboard-dark.png" width="185" alt="Keyboard composer in dark mode">
+  <img src="docs/screenshots/inbox.png" width="185" alt="Inbox: only the chats waiting on you">
+  <img src="docs/screenshots/settings.png" width="185" alt="Settings">
+</p>
+
+These screenshots show the app with demo conversations on an emulator. The interface is a quiet near-black; colour appears only on things that are happening right now. A request waiting on you is rose resin, and a running agent or a listening mic is violet. The resin flows slowly (a runtime shader on Android 13 and later) and goes still as soon as the action ends.
 
 ## What it does
 
@@ -78,7 +85,7 @@ per-file addition and deletion counts and collapse files as you finish reviewing
   <img src="docs/screenshots/foldable-unfolded.png" width="400" alt="Chat list and conversation side by side on an unfolded phone">
 </p>
 
-The foldable illustrations above are design renders with demo content.
+The foldable screenshots above show the app with demo content on a foldable emulator.
 
 ## Requirements
 

@@ -1,5 +1,9 @@
 package com.example.teethree.ui
 
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -30,6 +34,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -38,36 +43,39 @@ import kotlin.math.sin
 /*
  * Energy: the one place colour lives in Teethree.
  *
- * The rest of the interface is a muted grayscale framework. Colour appears only as light, and only
+ * The rest of the interface is a cool near-black framework. Colour appears only as light, and only
  * while the agent is doing something you should know about: listening to you, working, or waiting
  * on you. Idle screens carry no gradients at all, so when light shows up it means something.
  *
- * Each core hue gets a hand-picked, brighter partner that shifts into the neighbouring hue instead
- * of fading to a chalky tint: blue rises into electric cyan, rose into blush pink. Where two
- * translucent lights overlap they make a third colour (blue + blush reads violet), which is why the
- * field is drawn as overlapping blobs instead of one linear gradient.
+ * Working and listening are violet rising into cyan; waiting on you is rose warming into coral.
+ * Surfaces that carry the action itself are filled with flowing resin (AuroFlow.kt); this file
+ * holds the softer light that spills onto the screen around them.
  */
 internal object Energy {
-    val Blue = Color(0xFF3B7CFF)
-    val Cyan = Color(0xFF44D4FF)
-    val Rose = Color(0xFFFF5476)
-    val Blush = Color(0xFFFFA3CC)
-    val Amber = Color(0xFFFFB627)
+    val Violet = Color(0xFF7B4DFF)
+    val Indigo = Color(0xFF5B6CFF)
+    val Cyan = Color(0xFF6FE3F0)
+    val Rose = Color(0xFFFF3D7F)
+    val Coral = Color(0xFFFF9A6B)
+    /** Text tints for live states on the dark framework. */
+    val VioletInk = Color(0xFF9C8CFF)
+    val RoseInk = Color(0xFFFF7AA5)
+    val CyanInk = Color(0xFF7FDDEB)
 }
 
 internal enum class EnergyMode(val palette: List<Color>) {
     /** Nothing to signal: no light. */
-    Idle(listOf(Energy.Blue, Energy.Cyan, Energy.Blue)),
+    Idle(listOf(Energy.Violet, Energy.Violet, Energy.Violet)),
     /** You are talking. Gathers presence with your voice. */
-    Listening(listOf(Energy.Blue, Energy.Cyan, Energy.Blue)),
+    Listening(listOf(Energy.Indigo, Energy.Cyan, Energy.Violet)),
     /** The agent is reasoning or running tools. Shifts slowly. */
-    Working(listOf(Energy.Blue, Energy.Blush, Energy.Cyan)),
+    Working(listOf(Energy.Violet, Energy.Indigo, Energy.Violet)),
     /** The agent stopped to ask you something. Warm, so it reads as a call, not as progress. */
-    NeedsYou(listOf(Energy.Amber, Energy.Rose, Energy.Blush)),
+    NeedsYou(listOf(Energy.Rose, Energy.Coral, Energy.Rose)),
 }
 
 /** Light from within, bottom to top: used inside small marks and the live waveform. */
-internal val voiceSpectrum = Brush.verticalGradient(listOf(Energy.Cyan, Energy.Blue))
+internal val voiceSpectrum = Brush.verticalGradient(listOf(Color.White, Color(0xFF8EEBFA)))
 
 // Read the phase in draw, so moving light never recomposes the conversation.
 @Composable
@@ -119,7 +127,7 @@ internal fun Modifier.agentGlow(mode: EnergyMode, level: () -> Float = { 0f }): 
         val voice = if (mode == EnergyMode.Listening) level().coerceIn(0f, 1f) else 0f
         drawEnergyField(
             listOf(c0, c1, c2), intensity, voice, t,
-            alpha = if (dark) .7f else .5f,
+            alpha = if (dark) .42f else .3f,
             blend = if (dark) BlendMode.Screen else BlendMode.SrcOver,
         )
     }
@@ -165,60 +173,48 @@ private fun DrawScope.drawEnergyField(
 }
 
 /**
- * A small point of the same light, for lists and status lines: two overlapping glows that orbit
- * while the agent works and rest, warm and still, while it waits on you. Idle draws nothing, so
- * the slot stays empty rather than decorated.
+ * A small resin orb for lists and status lines: violet while the agent works, rose while it waits
+ * on you. Idle draws nothing, so the slot stays empty rather than decorated.
  */
 @Composable
 internal fun EnergyOrb(mode: EnergyMode, modifier: Modifier = Modifier, size: Dp = 28.dp) {
-    val phase = energyPhase(mode == EnergyMode.Working, periodMs = 2600)
-    val dark = MaterialTheme.colorScheme.surface.luminance() < .5f
-    val palette = mode.palette
-    Spacer(modifier.size(size).drawBehind {
-        if (mode == EnergyMode.Idle) return@drawBehind
-        val t = phase?.value ?: .8f
-        val r = this.size.minDimension / 2f
-        val orbit = r * .22f
-        for (i in 0..1) {
-            val angle = t + i * 3.1416f
-            val center = Offset(
-                this.size.width / 2f + orbit * kotlin.math.cos(angle),
-                this.size.height / 2f + orbit * sin(angle),
-            )
-            val color = palette[i]
-            drawCircle(
-                Brush.radialGradient(
-                    0f to color,
-                    .38f to color.copy(alpha = .85f),
-                    1f to color.copy(alpha = 0f),
-                    center = center,
-                    radius = r * .78f,
-                ),
-                radius = r * .78f,
-                center = center,
-                blendMode = if (dark) BlendMode.Screen else BlendMode.SrcOver,
-            )
-        }
-    })
+    if (mode == EnergyMode.Idle) {
+        Spacer(modifier.size(size))
+        return
+    }
+    val palette = if (mode == EnergyMode.NeedsYou) Auro.RoseOrb else Auro.Orb
+    Spacer(
+        modifier.size(size).auroFlow(
+            palette, cornerRadius = size / 2, bevel = size * .28f,
+            glowAlpha = .4f, glowBlur = size / 2, glowOffset = 0.dp,
+        )
+    )
 }
 
-/** Three slanted voice strokes. Ink at rest; lit from within while the agent is speaking. */
+// The hung strokes mark, in a 170-unit box: three slanted bars hanging from one line, the middle
+// one long. Centre lines from (x, top) to (x - dx, bottom), drawn with round caps.
+private val markStrokes = listOf(
+    floatArrayOf(39.57f, 28.97f, 6.8f, 34f),
+    floatArrayOf(88.87f, 28.97f, 22.44f, 112.2f),
+    floatArrayOf(138.17f, 28.97f, 6.8f, 34f),
+)
+
+/** The Teethree mark. Ink at rest; lit from within while the agent is speaking. */
 @Composable
-internal fun AgentMark(diameter: Dp, active: Boolean = false) {
-    val phase = energyPhase(active)
-    val ink = MaterialTheme.colorScheme.onSurface
+internal fun AgentMark(diameter: Dp, active: Boolean = false, tint: Color = Color.Unspecified) {
+    val ink = if (tint.isSpecified) tint else MaterialTheme.colorScheme.onSurface
     Spacer(Modifier.size(diameter).drawWithCache {
         val brush = if (active) voiceSpectrum else SolidColor(ink)
+        val unit = size.minDimension / 170f
         onDrawBehind {
-            val t = phase?.value
-            rotate(16f) {
-                repeat(3) { i ->
-                    val x = size.width * (.22f + .28f * i)
-                    val half = size.height * (if (t != null) .235f + .115f * sin(t * 2 + i * 1.65f)
-                        else when (i) { 0 -> .12f; 1 -> .35f; else -> .215f })
-                    drawLine(brush, Offset(x, center.y - half), Offset(x, center.y + half),
-                        strokeWidth = size.width * .213f, cap = StrokeCap.Round)
-                }
+            markStrokes.forEach { (x, top, dx, length) ->
+                drawLine(
+                    brush,
+                    Offset(x * unit, top * unit),
+                    Offset((x - dx) * unit, (top + length) * unit),
+                    strokeWidth = 30f * unit,
+                    cap = StrokeCap.Round,
+                )
             }
         }
     })
@@ -232,7 +228,11 @@ internal fun AgentMark(diameter: Dp, active: Boolean = false) {
 internal fun Modifier.agentPanel(radius: Dp): Modifier {
     val shape = RoundedCornerShape(radius)
     val colors = MaterialTheme.colorScheme
-    return glass(shape, tint = colors.surfaceContainer, opacity = .96f).clip(shape)
+    val dark = colors.surface.luminance() < .5f
+    return dropShadow(shape, Shadow(32.dp, Color.Black.copy(alpha = if (dark) .5f else .1f), offset = DpOffset(0.dp, 12.dp)))
+        .glass(shape, tint = colors.surfaceBright, opacity = .97f)
+        .border(1.dp, colors.onSurface.copy(alpha = if (dark) .12f else .08f), shape)
+        .clip(shape)
 }
 
 /** A quiet neutral pill for status lines such as "Agent running". */

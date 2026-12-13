@@ -1,5 +1,19 @@
 package com.example.teethree.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.unit.IntOffset
@@ -98,6 +112,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.teethree.data.T3Project
 import com.example.teethree.data.T3Thread
+import com.example.teethree.data.RuntimeRequest
 import com.example.teethree.data.isWorking
 import com.example.teethree.data.WorkspaceEnvironmentPhase
 import com.example.teethree.data.WorkspaceEnvironmentShell
@@ -167,6 +182,11 @@ fun WorkspaceScreen(
     onEnvironmentNewThread: ((WorkspaceProjectRef?) -> Unit)? = null,
     canSettle: (WorkspaceThreadRef) -> Boolean = { false },
     onSetSettled: (WorkspaceThreadRef, T3Thread, Boolean) -> Unit = { _, _, _ -> },
+    /** Pending requests of waiting threads on [selectedConnectionId], by thread id. */
+    listRequests: Map<String, RuntimeRequest> = emptyMap(),
+    /** Thread ids whose answer from the list is on its way. */
+    answeringThreadIds: Set<String> = emptySet(),
+    onListRespond: ((WorkspaceThreadRef, RuntimeRequest, String) -> Unit)? = null,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var searchVisible by rememberSaveable { mutableStateOf(false) }
@@ -423,8 +443,8 @@ fun WorkspaceScreen(
                             IconButton(onClick = onOpenNavigation) {
                                 Icon(Icons.Outlined.Menu, "Open navigation")
                             }
-                        Box(Modifier.padding(start = if (onOpenNavigation == null) 18.dp else 0.dp, end = 10.dp)) {
-                            AgentMark(30.dp)
+                        Box(Modifier.padding(start = if (onOpenNavigation == null) 20.dp else 0.dp, end = 12.dp)) {
+                            AgentMark(32.dp)
                         }
                         Column(
                             Modifier.weight(1f)
@@ -435,18 +455,37 @@ fun WorkspaceScreen(
                                     showSnoozed -> "Snoozed"
                                     else -> "Chats"
                                 },
-                                style = MaterialTheme.typography.headlineSmall,
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    letterSpacing = (-0.4).sp,
+                                    lineHeight = 29.sp,
+                                ),
                             )
                             // "Connecting to devbox…" sits where the subtitle goes, then gives way.
                             ConnectionStatusLine {
-                                Text(
-                                    if (catchUp && !showArchived && !searching)
+                                val live = isConnected && !showArchived && !showSnoozed && !searching &&
+                                    (waitingRows.isNotEmpty() || running.isNotEmpty())
+                                val summary = when {
+                                    catchUp && !showArchived && !searching ->
                                         "${waitingRows.size} waiting · ${finished.size} finished · ${running.size} running"
-                                    else if (visibleThreads.size == 1) "1 conversation"
-                                    else "${visibleThreads.size} conversations",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    live -> listOfNotNull(
+                                        waitingRows.size.takeIf { it > 0 }?.let { "$it needs you" },
+                                        running.size.takeIf { it > 0 }?.let { "$it running" },
+                                    ).joinToString(" · ")
+                                    visibleThreads.size == 1 -> "1 conversation"
+                                    else -> "${visibleThreads.size} conversations"
+                                }
+                                Text(
+                                    summary,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
+                                    // The summary doubles as the way in: requests first, else catch up.
+                                    modifier = if (live && filter == ChatFilter.All && selectedGroup == null)
+                                        Modifier.testTag("agent-overview").clickable {
+                                            chooseFilter(if (waitingRows.isNotEmpty()) ChatFilter.Inbox else ChatFilter.CatchUp)
+                                        }
+                                    else Modifier,
                                 )
                             }
                         }
@@ -578,13 +617,28 @@ fun WorkspaceScreen(
                         selectedContainerColor = MaterialTheme.colorScheme.onSurface,
                         selectedLabelColor = MaterialTheme.colorScheme.surface,
                     )
+                    val chipLine = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    @Composable
+                    fun chipBorder(selected: Boolean) = if (selected) null else chipLine
+                    @Composable
+                    fun counted(label: String, count: Int, tint: Color, selected: Boolean) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(label)
+                            if (count > 0) Text(
+                                "$count",
+                                color = if (selected) Color.Unspecified else tint,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         item {
                             FilterChip(
-                                shape = CircleShape, colors = chipColors, border = null,
+                                shape = CircleShape, colors = chipColors,
+                                border = chipBorder(selectedProject == null && filter == ChatFilter.All),
                                 selected = selectedProject == null && filter == ChatFilter.All,
                                 onClick = { chooseFilter(ChatFilter.All) },
                                 label = { Text("All") },
@@ -593,23 +647,23 @@ fun WorkspaceScreen(
                         if (!showArchived && !searching && !showSnoozed) {
                             item {
                                 FilterChip(
-                                    shape = CircleShape, colors = chipColors, border = null,
+                                    shape = CircleShape, colors = chipColors, border = chipBorder(inbox),
                                     selected = inbox,
                                     onClick = { chooseFilter(ChatFilter.Inbox) },
-                                    label = { Text(if (inbox) "Inbox · ${waitingRows.size}" else "Inbox") },
+                                    label = { counted("Inbox", waitingRows.size, Energy.RoseInk, inbox) },
                                 )
                             }
                             item {
                                 FilterChip(
-                                    shape = CircleShape, colors = chipColors, border = null,
+                                    shape = CircleShape, colors = chipColors, border = chipBorder(catchUp),
                                     selected = catchUp,
                                     onClick = { chooseFilter(ChatFilter.CatchUp) },
-                                    label = { Text("Catch up") },
+                                    label = { counted("Catch up", finished.size, Energy.CyanInk, catchUp) },
                                 )
                             }
                             if (bookmarks.isNotEmpty() || savedOnly) item {
                                 FilterChip(
-                                    shape = CircleShape, colors = chipColors, border = null,
+                                    shape = CircleShape, colors = chipColors, border = chipBorder(savedOnly),
                                     selected = savedOnly,
                                     onClick = { chooseFilter(ChatFilter.Bookmarks) },
                                     label = { Text("Bookmarks") },
@@ -618,7 +672,8 @@ fun WorkspaceScreen(
                         }
                         items(projectGroups, key = { it.key }) { group ->
                             FilterChip(
-                                shape = CircleShape, colors = chipColors, border = null,
+                                shape = CircleShape, colors = chipColors,
+                                border = chipBorder(selectedGroup?.key == group.key),
                                 selected = selectedGroup?.key == group.key,
                                 onClick = {
                                     filter = ChatFilter.All
@@ -629,26 +684,21 @@ fun WorkspaceScreen(
                             )
                         }
                     }
-                    if (!showArchived && !searching && filter == ChatFilter.All)
-                        SecondaryTabRow(
-                            selectedTabIndex = if (settledTab) 1 else 0,
-                            containerColor = Color.Transparent,
-                            modifier = Modifier.padding(top = 4.dp),
+                    if (settledTab && !showArchived && !searching && filter == ChatFilter.All)
+                        Row(
+                            Modifier.padding(start = 12.dp, top = 6.dp)
+                                .clip(CircleShape)
+                                .clickable { settledTab = false }
+                                .testTag("tab-current")
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Tab(
-                                selected = !settledTab,
-                                onClick = { settledTab = false },
-                                text = { Text("Current · ${current.size}") },
-                                modifier = Modifier.testTag("tab-current"),
-                            )
-                            Tab(
-                                selected = settledTab,
-                                onClick = { settledTab = true },
-                                text = {
-                                    Text("Settled · ${settled.size}")
-                                },
-                                modifier = Modifier.testTag("tab-settled"),
-                            )
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Settled · ${settled.size}", style = MaterialTheme.typography.titleSmall)
+                            Text("  Current · ${current.size}", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                 }
             }
@@ -697,9 +747,9 @@ fun WorkspaceScreen(
             state = list,
             contentPadding =
                 PaddingValues(
-                    start = 12.dp,
-                    end = 12.dp,
-                    top = 8.dp,
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 0.dp,
                     bottom =
                         (if (composer != null) dockPadding
                         else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()) +
@@ -734,59 +784,34 @@ fun WorkspaceScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Review in order · ${waitingRows.size}") }
                 }
-            if (isConnected && !showArchived && !showSnoozed && !searching &&
-                !settledTab && filter == ChatFilter.All && selectedGroup == null &&
-                (waitingRows.isNotEmpty() || running.isNotEmpty()) && !compact
-            ) item(key = "agent-overview") {
-                val waitingCount = waitingRows.size
-                val headline = when {
-                    waitingCount == 1 -> "1 request waiting"
-                    waitingCount > 1 -> "$waitingCount requests waiting"
-                    running.size == 1 -> "1 agent working"
-                    else -> "${running.size} agents working"
-                }
-                Surface(
-                    onClick = { chooseFilter(if (waitingCount > 0) ChatFilter.Inbox else ChatFilter.CatchUp) },
-                    color = Color.Transparent,
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("agent-overview"),
-                ) {
-                    Row(
-                        Modifier.padding(start = 6.dp, top = 14.dp, bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        // The only colour on this screen: light where an agent is busy or waiting.
-                        EnergyOrb(
-                            if (waitingCount > 0) EnergyMode.NeedsYou else EnergyMode.Working,
-                            size = 32.dp,
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text(headline, style = MaterialTheme.typography.titleLarge)
-                            Text(
-                                if (waitingCount > 0) "Review in Inbox" else "Catch up",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Icon(
-                            Icons.AutoMirrored.Outlined.ArrowForward,
-                            null,
-                            Modifier.padding(end = 12.dp).size(20.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
             sections.forEach { (heading, rows) ->
-                if (rows.isNotEmpty()) {
+                // Earlier always shows when something is settled: its heading is the way there.
+                if (rows.isNotEmpty() || (heading == "Earlier" && settled.isNotEmpty())) {
                     if (heading.isNotEmpty()) item(key = "section:$heading") {
-                        Text(
-                            heading,
-                            Modifier.padding(start = 8.dp, top = 18.dp, bottom = 8.dp),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 18.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "$heading · ${rows.size}",
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.2.sp),
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+                            if (heading == "Earlier" && !showArchived && !searching && filter == ChatFilter.All)
+                                Row(
+                                    Modifier.clip(CircleShape)
+                                        .clickable { settledTab = true }
+                                        .testTag("tab-settled")
+                                        .padding(start = 6.dp, top = 2.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("Settled · ${settled.size}", fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                        }
                     }
                     items(
                         rows,
@@ -813,6 +838,7 @@ fun WorkspaceScreen(
                                         fadeOutSpec = tween(150),
                                     ),
                         ) {
+                        val ownConnection = selectedConnectionId == null || row.ref.connectionId == selectedConnectionId
                         WorkspaceThreadRow(
                             row.thread,
                             buildString {
@@ -829,6 +855,9 @@ fun WorkspaceScreen(
                                 else onThreadOpen(row.thread)
                             },
                             fresh = row.thread.id in freshIds,
+                            request = if (ownConnection && onListRespond != null) listRequests[row.thread.id] else null,
+                            answering = ownConnection && row.thread.id in answeringThreadIds,
+                            onRespond = { request, decision -> onListRespond?.invoke(row.ref, request, decision) },
                         )
                         }
                     }
@@ -895,82 +924,249 @@ private fun WorkspaceThreadRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     fresh: Boolean = false,
+    request: RuntimeRequest? = null,
+    answering: Boolean = false,
+    onRespond: (RuntimeRequest, String) -> Unit = { _, _ -> },
 ) {
-    val attention = thread.needsAttention
-    val working = thread.isWorking()
-    val tint =
-        when {
-            thread.failed -> MaterialTheme.colorScheme.error
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
-        }
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
-        color =
-            // No fills for state: the orb carries it. Only the open chat gets a surface.
-            if (isSelected) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent,
-        modifier = modifier.fillMaxWidth().semantics { selected = isSelected },
+    when {
+        thread.needsAttention -> NeedsYouCard(thread, project, onClick, modifier, request, answering, onRespond)
+        thread.isWorking() -> RunningCard(thread, project, isSelected, onClick, modifier)
+        else -> EarlierRow(thread, project, isSelected, onClick, modifier, fresh)
+    }
+}
+
+/**
+ * A request waiting on you: the one loud thing on the list, filled with rose resin. A plain
+ * approval can be answered right here; anything that needs reading or typing opens the chat.
+ */
+@Composable
+private fun NeedsYouCard(
+    thread: T3Thread,
+    project: String,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    request: RuntimeRequest?,
+    answering: Boolean,
+    onRespond: (RuntimeRequest, String) -> Unit,
+) {
+    val time = relativeThreadTime(thread.updatedAt)
+    // Only a one-time allow without a warning is safe to give from a glance at the list.
+    val allow = request?.options?.firstOrNull { it.decision == "accept" && it.warning == null }
+    val deny = request?.options?.let { options ->
+        options.firstOrNull { it.decision == "decline" } ?: options.firstOrNull { it.decision == "cancel" }
+    }
+    val inline = request != null && request.questions.isEmpty() && allow != null && deny != null
+    val command = request?.takeIf { it.kind.contains("command") }?.prompt?.takeIf(String::isNotBlank)
+    Column(
+        modifier.fillMaxWidth()
+            .padding(bottom = 10.dp)
+            .auroFlow(Auro.Rose, cornerRadius = 30.dp, bevel = 16.dp)
+            .clickable(onClick = onClick)
+            .padding(start = 20.dp, top = 16.dp, end = 16.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        val secondary =
-            "${thread.activityLabel()} · $project"
-        val time = relativeThreadTime(thread.updatedAt)
-        val changeTint = rememberChangeTint(secondary, fresh)
-        val tintColor = MaterialTheme.colorScheme.secondaryContainer
-        Row(
-            Modifier.drawBehind {
-                if (changeTint > 0f) drawRect(tintColor.copy(alpha = changeTint))
-            }
-                .padding(horizontal = 8.dp, vertical = if (LocalClientAppearance.current.compactChats) 6.dp else 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            val icon =
-                when {
-                    attention -> Icons.Outlined.ErrorOutline
-                    thread.failed -> Icons.Outlined.ErrorOutline
-                    thread.pinned -> Icons.Outlined.PushPin
-                    working -> Icons.Outlined.Code
-                    thread.status == "completed" -> Icons.Outlined.Check
-                    else -> Icons.Outlined.SmartToy
-                }
-            // Lightweight icons with no container. Live states trade the icon for energy.
-            val energy = when {
-                attention -> EnergyMode.NeedsYou
-                working -> EnergyMode.Working
-                else -> EnergyMode.Idle
-            }
-            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                Crossfade(energy to icon, animationSpec = tween(250), label = "status-icon") { (lit, shown) ->
-                    if (lit != EnergyMode.Idle) EnergyOrb(lit, size = 26.dp)
-                    else Icon(shown, null, tint = tint, modifier = Modifier.size(20.dp))
-                }
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     thread.title.ifBlank { "Untitled chat" },
-                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (time.isBlank()) project else "$project · asked $time ago",
+                    color = Color.White.copy(alpha = .69f),
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                // Same-size swap: the new text fades in over the old, nothing reflows.
-                SameSizeSwap(secondary) { text ->
-                    Text(
-                        text,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            }
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(Color(0xA00B0C10))
+                    .clickable(onClickLabel = "Open chat", onClick = onClick),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.AutoMirrored.Outlined.ArrowForward, "Open chat", Modifier.size(20.dp), tint = Color.White) }
+        }
+        val detail = command ?: request?.prompt?.takeIf { inline && it.isNotBlank() }
+            ?: thread.preview.lineSequence().firstOrNull()?.takeIf(String::isNotBlank)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                if (command != null) "Wants to run" else thread.activityLabel(),
+                color = Color.White.copy(alpha = .82f),
+                fontSize = 13.sp,
+            )
+            if (detail != null)
+                Text(
+                    detail,
+                    Modifier.weight(1f, fill = false)
+                        .background(Color(0xB00B0C10), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontFamily = T3MonoFontFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            @Composable
+            fun pill(label: String, light: Boolean, enabled: Boolean, weight: Float, onTap: () -> Unit, check: Boolean = false) {
+                Row(
+                    Modifier.weight(weight).height(46.dp)
+                        .clip(RoundedCornerShape(23.dp))
+                        .background(if (light) Color.White.copy(alpha = if (enabled) 1f else .55f) else Color(0xA80B0C10))
+                        .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onTap),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val ink = if (light) Color(0xFF0B0C10) else Color.White
+                    if (check) Icon(Icons.Outlined.Check, null, Modifier.padding(end = 6.dp).size(20.dp), tint = ink)
+                    Text(label, color = ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
-            SameSizeSwap(time) { text ->
-                Text(
-                    text,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            when {
+                answering -> pill("Sending…", light = true, enabled = false, weight = 1f, onTap = {})
+                inline -> {
+                    pill(deny!!.label, light = false, enabled = true, weight = 1f, onTap = { onRespond(request!!, deny.decision) })
+                    pill(allow!!.label, light = true, enabled = true, weight = 1f, check = true,
+                        onTap = { onRespond(request!!, allow.decision) })
+                }
+                else -> pill(
+                    if (request?.questions?.isNotEmpty() == true || thread.pendingRequestKind == "user_input") "Answer"
+                    else "Review",
+                    light = true, enabled = true, weight = 1f, onTap = onClick,
                 )
             }
+        }
+    }
+}
+
+/** A task the agent is working on right now: a resin orb and a live progress thread. */
+@Composable
+private fun RunningCard(thread: T3Thread, project: String, isSelected: Boolean, onClick: () -> Unit, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val time = relativeThreadTime(thread.updatedAt)
+    val shape = RoundedCornerShape(24.dp)
+    val stepInk = if (colors.surface.luminance() < .5f) Color(0xFFB9B4F5) else Color(0xFF5646D0)
+    Row(
+        modifier.fillMaxWidth()
+            .padding(bottom = 10.dp)
+            .clip(shape)
+            .background(if (isSelected) colors.surfaceContainerHigh else colors.surfaceContainer)
+            .background(Brush.horizontalGradient(0f to Energy.Violet.copy(alpha = .15f), .6f to Color.Transparent))
+            .border(1.dp, colors.outlineVariant, shape)
+            .clickable(onClick = onClick)
+            .semantics { selected = isSelected }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        EnergyOrb(EnergyMode.Working, size = 36.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                thread.title.ifBlank { "Untitled chat" },
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val step = thread.preview.lineSequence().firstOrNull()?.takeIf { it.isNotBlank() }
+                ?: "${thread.activityLabel()} · $project"
+            SameSizeSwap(step) { text ->
+                Text(text, fontSize = 13.sp, color = stepInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            LiveProgressThread(Modifier.padding(top = 4.dp).fillMaxWidth())
+        }
+        Text(time, fontSize = 12.sp, color = colors.outline)
+    }
+}
+
+/** An indeterminate thread of light that travels while the agent works. */
+@Composable
+internal fun LiveProgressThread(modifier: Modifier = Modifier) {
+    val reduced = rememberReducedMotion()
+    val track = MaterialTheme.colorScheme.onSurface.copy(alpha = .07f)
+    val travel = if (reduced) null else rememberInfiniteTransition(label = "progress").animateFloat(
+        0f, 1f, infiniteRepeatable(tween(2400, easing = LinearEasing)), label = "travel",
+    )
+    Box(modifier.height(3.dp).clip(CircleShape).background(track).drawBehind {
+        val t = travel?.value ?: .25f
+        val w = size.width * .48f
+        val x = -w + (size.width + w) * t
+        drawRoundRect(
+            Brush.horizontalGradient(listOf(Energy.Violet, Energy.Cyan), startX = x, endX = x + w),
+            topLeft = Offset(x, 0f),
+            size = Size(w, size.height),
+            cornerRadius = CornerRadius(size.height),
+        )
+    })
+}
+
+/** Finished and idle chats: quiet rows with a hairline between them. */
+@Composable
+private fun EarlierRow(
+    thread: T3Thread,
+    project: String,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    fresh: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    val unread = thread.completedSinceVisit()
+    val secondary = "${thread.activityLabel()} · $project"
+    val time = relativeThreadTime(thread.updatedAt)
+    val changeTint = rememberChangeTint(secondary, fresh)
+    val tintColor = colors.secondaryContainer
+    val line = colors.outlineVariant
+    val compact = LocalClientAppearance.current.compactChats
+    Row(
+        modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isSelected) colors.surfaceContainer else Color.Transparent)
+            .clickable(onClick = onClick)
+            .semantics { selected = isSelected }
+            .drawBehind {
+                if (changeTint > 0f) drawRect(tintColor.copy(alpha = changeTint))
+                drawLine(line, Offset(16.dp.toPx(), size.height), Offset(size.width, size.height), 1.dp.toPx())
+            }
+            .padding(start = 16.dp, end = 4.dp, top = if (compact) 6.dp else 11.dp, bottom = if (compact) 6.dp else 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        val icon = when {
+            thread.failed -> Icons.Outlined.ErrorOutline
+            thread.pinned -> Icons.Outlined.PushPin
+            thread.status == "completed" -> Icons.Outlined.Check
+            else -> Icons.Outlined.SmartToy
+        }
+        val tint = when {
+            thread.failed -> colors.error
+            unread -> T3Colors.success
+            else -> colors.outline
+        }
+        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(22.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                thread.title.ifBlank { "Untitled chat" },
+                fontSize = 16.sp,
+                fontWeight = if (unread) FontWeight.Medium else FontWeight.Normal,
+                color = if (unread || isSelected) colors.onSurface else colors.onSurface.copy(alpha = .78f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            // Same-size swap: the new text fades in over the old, nothing reflows.
+            SameSizeSwap(secondary) { text ->
+                Text(text, fontSize = 13.sp, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SameSizeSwap(time) { text -> Text(text, fontSize = 12.sp, color = colors.outline) }
+            Box(Modifier.size(8.dp).background(if (unread) Energy.CyanInk else Color.Transparent, CircleShape))
         }
     }
 }

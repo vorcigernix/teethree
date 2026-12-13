@@ -1004,6 +1004,17 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                     onSetSettled = { _, thread, settled ->
                                                         model.setSettled(thread, settled)
                                                     },
+                                                    listRequests = app.listRequests
+                                                        .filterValues { it.connectionId == app.activeConnectionId }
+                                                        .mapValues { it.value.request },
+                                                    answeringThreadIds = app.pendingReplies
+                                                        .filter { it.connectionId == app.activeConnectionId }
+                                                        .mapTo(mutableSetOf()) { it.threadId },
+                                                    onListRespond =
+                                                        if (canOperate) ({ ref, request, decision ->
+                                                            if (ref.connectionId == app.activeConnectionId)
+                                                                model.respondFromList(ref.threadId, request, decision)
+                                                        }) else null,
                                                     onEnvironmentThreadOpen = { ref ->
                                                         review(emptyList())
                                                         if (
