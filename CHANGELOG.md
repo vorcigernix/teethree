@@ -3,6 +3,16 @@
 What changed in each version of Teethree, newest first. APKs are on the
 [releases page](https://github.com/vorcigernix/teethree/releases).
 
+## Unreleased
+
+### Voice
+
+- Tap to talk waits for you to finish. A sentence that sounds finished sends after about two
+  seconds of quiet. One that trails off ("…and the", "um") waits about five, so you can find
+  the next word. Before, it sent at the first breath. Hands-free listens the same way.
+- Scrolling no longer makes the voice dock shrink and grow. It fades to see-through while the
+  list moves and comes back once you stop.
+
 ## 1.1 (13 December 2026)
 
 Everything since 1.0.

@@ -62,8 +62,10 @@ internal val LocalComposerInputMode = staticCompositionLocalOf {
  * In-app speech capture with live partial results and input level, so the transcript and waveform
  * render inside the dock instead of the system dictation dialog.
  *
- * A tap captures one utterance and finishes when the speaker pauses ("pause to send"). Holding the
- * mic keeps listening across pauses until release (push-to-talk). On Android 14+ both use Google's
+ * A tap captures one utterance and finishes when the speaker pauses ("pause to send"). The pause is
+ * judged here, not by the recognizer, whose own cut-off ends a sentence at the first breath: a
+ * finished sentence sends after [FinishedPauseMs], words that trail off wait [UnfinishedPauseMs].
+ * Holding the mic keeps listening across pauses until release (push-to-talk). On Android 14+ both use Google's
  * speech service, the engine behind the keyboard's voice typing. Older phones hold-to-talk on the
  * on-device recognizer, which keeps one session (and so one sentence context) open through pauses.
  */
@@ -105,7 +107,12 @@ internal class VoiceInput(private val context: Context) {
     /** Push-to-talk records the mic itself and feeds the recognizer, so restarts lose no audio. */
     private var feeder: AudioFeeder? = null
     private var feederUnavailable = false
+    /** The session goes on through pauses: push-to-talk, or a tap capture waiting out a pause. */
     private var holding = false
+    /** A tap capture: it ends itself once the speaker has stopped, see [scheduleEndOfTurn]. */
+    private var autoEnd = false
+    /** When the words last changed, which is when the speaker was last heard. */
+    private var lastHeardAt = 0L
     /** The recognizer refused a segmented session once; push-to-talk falls back to restarts. */
     private var segmentedUnsupported = false
     private var segmentedActive = false
@@ -162,22 +169,27 @@ internal class VoiceInput(private val context: Context) {
     fun start(hold: Boolean = false, onDone: (String, VoiceFinish) -> Unit) {
         cancel()
         this.onDone = onDone
-        holding = hold
+        // A tap keeps the session open too, so a pause can't end it before the speaker has.
+        holding = true
+        autoEnd = !hold
         finish = VoiceFinish.Send
         transcript = ""
         partial = ""
         error = null
         for (index in levels.indices) levels[index] = 0f
         startedAt = SystemClock.elapsedRealtime()
+        lastHeardAt = startedAt
         listening = true
-        if (hold && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !feederUnavailable)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !feederUnavailable)
             feeder = AudioFeeder.open { level -> main.post { if (feeder != null) push(level) } }
         listen()
+        scheduleEndOfTurn()
     }
 
     /** Stops capture; what was heard is delivered once the recognizer commits it. */
     fun finish(action: VoiceFinish = VoiceFinish.Send) {
         if (!listening) return
+        main.removeCallbacks(endOfTurn)
         finish = action
         holding = false
         // With fed audio, ending the stream is what makes the recognizer commit the last words.
@@ -187,6 +199,7 @@ internal class VoiceInput(private val context: Context) {
 
     /** Discards the capture without delivering anything. */
     fun cancel() {
+        main.removeCallbacks(endOfTurn)
         onDone = null
         holding = false
         stopFeeder()
@@ -280,6 +293,7 @@ internal class VoiceInput(private val context: Context) {
     }
 
     private fun deliver() {
+        main.removeCallbacks(endOfTurn)
         stopFeeder()
         lastDurationMs = SystemClock.elapsedRealtime() - startedAt
         val text = joinSpeech(transcript, partial)
@@ -289,6 +303,26 @@ internal class VoiceInput(private val context: Context) {
         listening = false
         partial = ""
         callback?.invoke(text, finish)
+    }
+
+    private val endOfTurn = Runnable { if (listening && autoEnd) finish(VoiceFinish.Send) }
+
+    /**
+     * (Re)arms the end of a tap capture, counted from the last word heard: soon after a sentence
+     * that sounds finished, later after one that trails off, so a speaker can find the next word.
+     */
+    private fun scheduleEndOfTurn() {
+        if (!autoEnd || !listening) return
+        main.removeCallbacks(endOfTurn)
+        val heard = joinSpeech(transcript, partial)
+        val pause =
+            when {
+                heard.isEmpty() -> NoSpeechMs
+                soundsFinished(heard) -> FinishedPauseMs
+                else -> UnfinishedPauseMs
+            }
+        val quiet = SystemClock.elapsedRealtime() - lastHeardAt
+        main.postDelayed(endOfTurn, (pause - quiet).coerceAtLeast(MinTailMs))
     }
 
     private fun push(level: Float) {
@@ -316,7 +350,11 @@ internal class VoiceInput(private val context: Context) {
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
 
             override fun onPartialResults(partialResults: Bundle?) {
-                partialResults.firstResult()?.let { partial = it }
+                partialResults.firstResult()?.let {
+                    if (it != partial) lastHeardAt = SystemClock.elapsedRealtime()
+                    partial = it
+                }
+                scheduleEndOfTurn()
             }
 
             override fun onResults(results: Bundle?) {
@@ -324,14 +362,18 @@ internal class VoiceInput(private val context: Context) {
                 feeder?.endSession()
                 transcript = joinSpeech(transcript, results.firstResult() ?: partial)
                 partial = ""
+                scheduleEndOfTurn()
                 if (holding) listen() else deliver()
             }
 
             // Segmented sessions (push-to-talk): each pause commits a segment, the session goes on.
+            // Tap captures run as one too, and decide here when the speaker is done.
             override fun onSegmentResults(segmentResults: Bundle) {
                 if (!listening) return
                 transcript = joinSpeech(transcript, segmentResults.firstResult() ?: partial)
                 partial = ""
+                // The committed segment carries the punctuation that says whether it sounds finished.
+                scheduleEndOfTurn()
             }
 
             override fun onEndOfSegmentedSession() {
@@ -393,6 +435,7 @@ internal class VoiceInput(private val context: Context) {
                             listen()
                         } else deliver()
                     else -> {
+                        main.removeCallbacks(endOfTurn)
                         error = speechErrorMessage(code)
                         onDone = null
                         holding = false
@@ -407,6 +450,18 @@ internal class VoiceInput(private val context: Context) {
 
     companion object {
         const val LevelCount = 24
+
+        /** Quiet after a sentence that sounds finished before a tap capture sends. */
+        const val FinishedPauseMs = 2_000L
+
+        /** Quiet after words that trail off ("…and the") before a tap capture sends anyway. */
+        const val UnfinishedPauseMs = 5_000L
+
+        /** How long a tap capture waits for the first word. */
+        private const val NoSpeechMs = 6_000L
+
+        /** The least time left for the recognizer to commit the last words. */
+        private const val MinTailMs = 250L
 
         /** Google's recognition services, preferred first. */
         private val GoogleSpeechPackages =
@@ -428,6 +483,27 @@ private fun Bundle?.firstResult(): String? =
     this?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
         ?.firstOrNull()
         ?.takeIf(String::isNotBlank)
+
+/**
+ * Whether dictated words sound like a finished thought: they end a sentence (the recognizer
+ * punctuates what it commits) on a word that doesn't lead into more, unlike "and", "the" or "um".
+ */
+internal fun soundsFinished(text: String): Boolean {
+    val end = text.trimEnd()
+    if (end.isEmpty() || end.last() !in ".!?") return false
+    if (end.endsWith("...") || end.endsWith("…")) return false
+    return speechWords(end).lastOrNull() !in ContinuingWords
+}
+
+/** Words a sentence goes on from, so a pause after them is the speaker looking for the next. */
+private val ContinuingWords =
+    setOf(
+        "and", "but", "or", "nor", "so", "because", "cause", "although", "if", "unless", "whether",
+        "while", "which", "whose", "than", "as", "with", "without", "to", "of", "for", "from", "in",
+        "into", "onto", "on", "at", "by", "about", "via", "the", "a", "an", "my", "your", "our",
+        "their", "his", "its", "i", "we", "also", "plus", "um", "umm", "uh", "uhm", "er", "erm", "hmm",
+        "let's",
+    )
 
 internal fun joinSpeech(vararg parts: String) =
     parts.map(String::trim).filter(String::isNotEmpty).joinToString(" ")

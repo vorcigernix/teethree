@@ -24,6 +24,22 @@ class VoiceCommandsTest {
     }
 
     @Test
+    fun onlyFinishedSentencesSendOnAShortPause() {
+        assertTrue(soundsFinished("Fix the failing test."))
+        assertTrue(soundsFinished("Can you check the logs?"))
+        assertTrue(soundsFinished("Do it now!"))
+        // Unpunctuated words are still being recognized, or the recognizer can't tell.
+        assertFalse(soundsFinished("fix the failing test"))
+        // A sentence that leads into more, even when the recognizer closed it with a period.
+        assertFalse(soundsFinished("Rename the helper and."))
+        assertFalse(soundsFinished("Open the."))
+        assertFalse(soundsFinished("I want to, um."))
+        assertFalse(soundsFinished("Let me think,"))
+        assertFalse(soundsFinished("So what I mean is..."))
+        assertFalse(soundsFinished(""))
+    }
+
+    @Test
     fun longerSpeechSteersInsteadOfApproving() {
         assertNull(approvalDecision("yes, but rename the helper to clampValue first", offered))
         assertNull(approvalDecision("what does the second file change", offered))

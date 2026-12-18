@@ -541,7 +541,8 @@ fun ChatScreen(
                         )
                 }
                 androidx.compose.runtime.CompositionLocalProvider(
-                    LocalCompactDock provides (compactDock || timelineList.isScrollInProgress)
+                    LocalCompactDock provides compactDock,
+                    LocalDockScrolling provides timelineList.isScrollInProgress,
                 ) {
                     TaskComposer(
                         draft = draft,

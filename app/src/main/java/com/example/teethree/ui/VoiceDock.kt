@@ -27,6 +27,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -82,6 +83,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -121,6 +124,21 @@ internal enum class VoiceTarget(val caption: String) {
 internal val LocalCompactDock = androidx.compose.runtime.compositionLocalOf { false }
 
 /**
+ * The list behind the dock is scrolling. The idle dock turns see-through instead of changing
+ * size, so the rows read through it and nothing jumps under the finger.
+ */
+internal val LocalDockScrolling = androidx.compose.runtime.compositionLocalOf { false }
+
+/** How much of the idle dock is left while the list behind it scrolls. */
+private const val ScrollingDockAlpha = .18f
+
+/**
+ * How long the dock stays see-through once the list stops. Flicking through a long list stops and
+ * starts many times; the dock waits for the reading to settle instead of blinking in between.
+ */
+private const val DockReturnDelayMs = 900L
+
+/**
  * The voice-first composer: one large mic, with the keyboard and attachments a tap away. While a
  * capture runs it becomes the listening panel, or the slim live bar in hands-free mode so the
  * conversation stays readable.
@@ -152,9 +170,31 @@ internal fun VoiceDock(
     topContent: @Composable ColumnScope.() -> Unit = {},
 ) {
     val pushToTalk = rememberPushToTalk(voice)
+    val scrolling = LocalDockScrolling.current
+    var settling by remember { mutableStateOf(false) }
+    LaunchedEffect(scrolling) {
+        if (scrolling) settling = true
+        else {
+            delay(DockReturnDelayMs)
+            settling = false
+        }
+    }
+    // Listening always shows the whole sheet: it is what you are talking to.
+    val faded = settling && !voice.listening
+    // It eases away as the list starts moving and drifts back slowly once it has rested.
+    val alpha by animateFloatAsState(
+        if (faded) ScrollingDockAlpha else 1f,
+        tween(if (faded) 320 else 650, easing = FastOutSlowInEasing),
+        label = "dock-scroll-fade",
+    )
     Box(
         modifier
             .fillMaxWidth()
+            // Each draw takes the alpha on its own: an offscreen layer would clip the shadow.
+            .graphicsLayer {
+                this.alpha = alpha
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            }
             .releaseEndsHold(pushToTalk)
             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp)
     ) {

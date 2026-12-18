@@ -716,8 +716,10 @@ fun WorkspaceScreen(
                     (bottomComposer != null || bottomEnvironmentComposer != null)
             )
                 ({
-                    CompositionLocalProvider(LocalCompactDock provides
-                        (compact || inbox || catchUp || list.firstVisibleItemIndex > 0)) {
+                    CompositionLocalProvider(
+                        LocalCompactDock provides (compact || inbox || catchUp),
+                        LocalDockScrolling provides list.isScrollInProgress,
+                    ) {
                         if (bottomEnvironmentComposer != null)
                             bottomEnvironmentComposer(defaultProjectRef)
                         else bottomComposer?.invoke(selectedProject ?: projects.firstOrNull())
