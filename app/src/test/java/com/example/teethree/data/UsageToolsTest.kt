@@ -152,6 +152,50 @@ class UsageToolsTest {
     }
 
     @Test
+    fun `a source that reports only quota accounts shows them instead of saying no accounts`() {
+        fun hub(endpoint: String, checked: String, used: Int) =
+            json(
+                """{"id":"quota","label":"Team quota","kind":"http","endpoint":"$endpoint","checkedAt":"$checked","accounts":[],"quotaAccounts":[{"id":"pool","label":"Shared pool","windows":[{"id":"day","kind":"session","label":"Daily","usedPercent":$used,"resetsAt":"2026-11-02T00:00:00Z"},{"id":"odd","kind":"hourly","label":"Odd","usedPercent":5}]},{"id":"spare","label":"Spare","windows":[]}]}"""
+            )
+        fun config(vararg sources: JsonObject) = buildJsonObject {
+            put("usageLimitSources", JsonArray(sources.toList()))
+        }
+        val limits =
+            collectNativeUsageLimits(
+                mapOf("one" to config(hub("https://quota.example.com/v1", "2026-11-01T12:00:00Z", 25)))
+            )
+        assertTrue(limits.notices.none { it.contains("No accounts reported") })
+        val source = limits.quotaSources.single()
+        assertEquals("Team quota", source.label)
+        assertEquals(listOf("Shared pool", "Spare"), source.accounts.map { it.label })
+        // Only the kinds the desktop knows are drawn.
+        assertEquals(75, source.accounts.first().windows.single().remaining)
+        // A hub on the network seen from two environments is one card with its freshest report.
+        val shared =
+            collectNativeUsageLimits(
+                mapOf(
+                    "one" to config(hub("https://quota.example.com/v1", "2026-11-01T12:00:00Z", 25)),
+                    "two" to config(hub("https://quota.example.com/v1", "2026-11-01T12:05:00Z", 40)),
+                )
+            )
+        assertEquals(60, shared.quotaSources.single().accounts.first().windows.single().remaining)
+        // On loopback each machine has its own.
+        val local =
+            collectNativeUsageLimits(
+                mapOf(
+                    "one" to config(hub("http://127.0.0.1:8317", "2026-11-01T12:00:00Z", 25)),
+                    "two" to config(hub("http://localhost:8317", "2026-11-01T12:05:00Z", 40)),
+                )
+            )
+        assertEquals(2, local.quotaSources.size)
+        // With neither kind of account, the source still says so.
+        val empty = json("""{"id":"quiet","label":"Quiet hub","kind":"http","checkedAt":"2026-11-01T12:00:00Z","accounts":[]}""")
+        assertTrue(
+            "Quiet hub: No accounts reported." in collectNativeUsageLimits(mapOf("one" to config(empty))).notices
+        )
+    }
+
+    @Test
     fun `spent weekly quota blocks session bars and unknown pricing or contracts never look like free usage`() {
         val account =
             collectNativeUsageLimits(

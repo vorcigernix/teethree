@@ -15,6 +15,17 @@ import com.example.teethree.awareness.SubscriptionWidgetPublisher
 import com.example.teethree.awareness.buildSubscriptionUsageSnapshot
 import com.example.teethree.data.AndroidContextClipboard
 import com.example.teethree.data.AttachmentTransfers
+import com.example.teethree.data.BulkThreadAction
+import com.example.teethree.data.CameraCaptures
+import com.example.teethree.data.LinkedDraftAction
+import com.example.teethree.data.LinkedPrompt
+import com.example.teethree.data.LinkedPromptResult
+import com.example.teethree.data.linkedDraftAction
+import com.example.teethree.data.readLinkedPrompt
+import com.example.teethree.data.T3Thread
+import com.example.teethree.data.ThreadGroup
+import com.example.teethree.data.groupFailure
+import com.example.teethree.data.prepareSharedImage
 import com.example.teethree.data.CachedEnvironment
 import com.example.teethree.data.ChatAttachment
 import com.example.teethree.data.ClipboardAttachmentSource
@@ -43,6 +54,7 @@ import com.example.teethree.data.WorkspaceProjectRef
 import com.example.teethree.data.WorkspaceThreadRef
 import com.example.teethree.data.appendComposerContext
 import com.example.teethree.data.array
+import com.example.teethree.data.bulkFailure
 import com.example.teethree.data.auth.CloudHttpException
 import com.example.teethree.data.auth.CloudIdentity
 import com.example.teethree.data.auth.NativeCloudConnections
@@ -69,6 +81,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -133,7 +148,12 @@ data class AppState(
     val failedQueues: Set<String> = emptySet(),
     /** What each waiting thread on the active connection asks, so the list can answer it. */
     val listRequests: Map<String, ListRequest> = emptyMap(),
+    /** A prompt a thread link brought, to read before sending, and whether it waits to replace a draft. */
+    val linkedPrompt: LinkedPromptOffer? = null,
 )
+
+/** A linked prompt for the draft under [draftKey]. [ask]: the draft says something else already. */
+data class LinkedPromptOffer(val draftKey: String, val prompt: LinkedPrompt, val ask: Boolean)
 
 /** A waiting thread's request as of [stamp] (the thread's updatedAt). */
 data class ListRequest(val connectionId: String, val stamp: String, val request: RuntimeRequest)
@@ -1110,9 +1130,11 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
             val key = draftKey(threadId)
             val connectionId = state.value.activeConnectionId
             val resolver = getApplication<Application>().contentResolver
+            val photo = CameraCaptures.isCapture(uri)
             var stagedFile: File? = null
+            var preparedFile: File? = null
             try {
-                val (file, name, mime) =
+                val (staged, stagedName, stagedMime) =
                     withContext(Dispatchers.IO) {
                         val file =
                             File.createTempFile(
@@ -1152,6 +1174,19 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
                             }
                         Triple(file, name, mime)
                     }
+                // Sized as the desktop sizes images; a photo just taken is always written again,
+                // so where it was taken doesn't go with it.
+                val prepared =
+                    withContext(Dispatchers.IO) {
+                        prepareSharedImage(
+                            staged,
+                            stagedMime,
+                            stagedName,
+                            getApplication<Application>().cacheDir,
+                            reencode = photo,
+                        )
+                    }
+                if (prepared.temporary) preparedFile = prepared.file
                 check(state.value.activeConnectionId == connectionId) {
                     "The active environment changed. Attach the file again."
                 }
@@ -1159,7 +1194,7 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
                 require(draft.attachments.size < 100) {
                     "A message can have up to 100 attachments."
                 }
-                val attachment = transfers.upload(file, name, mime)
+                val attachment = transfers.upload(prepared.file, prepared.name, prepared.mimeType)
                 val latest = state.value.drafts[key] ?: ComposerDraft()
                 require(
                     latest.attachments.filter { it.type == "image" }.sumOf { it.sizeBytes } +
@@ -1171,6 +1206,9 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
                 saveDraft(key, latest.copy(attachments = latest.attachments + attachment))
             } finally {
                 stagedFile?.delete()
+                preparedFile?.delete()
+                // Nothing can send the photo again, so it isn't kept.
+                if (photo) CameraCaptures.discard(getApplication(), uri)
             }
         }
 
@@ -1307,6 +1345,86 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
     fun toggleSettled(thread: com.example.teethree.data.T3Thread) =
         setSettled(thread, !thread.settled)
 
+    /**
+     * One action on several chats of the active connection, a command per chat, sent together.
+     * Each chat is read again here, so it gets what it says now rather than when it was picked.
+     */
+    fun bulkThreads(action: BulkThreadAction, threadIds: List<String>, until: java.time.Instant? = null) =
+        action(exclusive = false) {
+            val live = repository.state.value.threads.associateBy { it.id }
+            val targets = threadIds.distinct().mapNotNull(live::get)
+            if (targets.isEmpty()) return@action
+            val controls = com.example.teethree.data.ThreadControls(repository)
+            val status = com.example.teethree.data.ThreadStatusTools(repository)
+            val failed =
+                eachThread(targets) { thread ->
+                    when (action) {
+                        // settle() flips what the thread says: hand it the opposite.
+                        BulkThreadAction.Settle -> status.settle(thread.copy(settled = false))
+                        BulkThreadAction.Unsettle -> status.settle(thread.copy(settled = true))
+                        BulkThreadAction.Snooze ->
+                            status.snooze(thread, checkNotNull(until) { "Choose a wake time." })
+                        BulkThreadAction.Wake -> status.wake(thread)
+                        BulkThreadAction.Pin -> controls.setPinned(thread.id, true)
+                        BulkThreadAction.Unpin -> controls.setPinned(thread.id, false)
+                        BulkThreadAction.MarkUnread -> controls.markUnread(thread.id)
+                        BulkThreadAction.Archive -> repository.setArchived(thread.id, true)
+                        BulkThreadAction.Unarchive -> repository.setArchived(thread.id, false)
+                        BulkThreadAction.Delete -> controls.delete(thread.id)
+                    }
+                }
+            if (
+                action in setOf(BulkThreadAction.Archive, BulkThreadAction.Delete) &&
+                    repository.state.value.selectedThreadId in threadIds
+            )
+                selectThread(null)
+            if (failed > 0) error(bulkFailure(action, failed, targets.size))
+        }
+
+    /** Moves chats into [group], or out of their groups with null. */
+    fun groupThreads(threadIds: List<String>, group: ThreadGroup?) =
+        action(exclusive = false) {
+            val live = repository.state.value.threads.associateBy { it.id }
+            val targets = threadIds.distinct().mapNotNull(live::get).filter { it.group != group }
+            if (targets.isEmpty()) return@action
+            val controls = com.example.teethree.data.ThreadControls(repository)
+            val failed = eachThread(targets) { controls.setGroup(it, group) }
+            if (failed > 0) error(groupFailure(failed, targets.size))
+        }
+
+    /**
+     * Renames [group] on every chat in it here, or ungroups them all with a null name. Chats on
+     * other machines keep the group as it was.
+     */
+    fun editThreadGroup(group: ThreadGroup, name: String?) =
+        action(exclusive = false) {
+            val targets = repository.state.value.threads.filter { it.group?.id == group.id && !it.archived }
+            if (targets.isEmpty()) return@action
+            val controls = com.example.teethree.data.ThreadControls(repository)
+            val failed = eachThread(targets) { controls.setGroup(it, name?.let { group.copy(name = it) }) }
+            if (failed > 0) error(groupFailure(failed, targets.size))
+        }
+
+    /** Runs [block] on each chat at once, as the desktop's app does; counts those that failed. */
+    private suspend fun eachThread(threads: List<T3Thread>, block: suspend (T3Thread) -> Unit): Int =
+        coroutineScope {
+            threads
+                .map { thread ->
+                    async {
+                        try {
+                            block(thread)
+                            false
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            true
+                        }
+                    }
+                }
+                .awaitAll()
+                .count { it }
+        }
+
     fun openWorkspaceThread(ref: WorkspaceThreadRef) =
         action(exclusive = false) {
             val connection = workspaceConnection(ref.connectionId, ref.environmentId)
@@ -1375,16 +1493,60 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
     suspend fun handleSignInLink(link: String): Boolean = cloud.account.handle(Uri.parse(link))
 
     fun openNotification(route: AwarenessRoute.Thread) = action {
+        openRoute(route, "Add this environment in Connections to open its notification.")
+    }
+
+    /**
+     * A thread link from another app. A prompt it carries goes into the thread's draft to read,
+     * never sent; a draft that says something else is replaced only if you agree.
+     */
+    fun openThreadLink(route: AwarenessRoute.Thread) = action {
+        val connection =
+            openRoute(route, "This link is for a machine that isn't among your connections. Add it in Connections first.")
+        when (val linked = readLinkedPrompt(route.prompt)) {
+            null -> Unit
+            is LinkedPromptResult.Refused -> error(linked.reason)
+            is LinkedPromptResult.Ready -> {
+                val key = "${connection.id}:${route.threadId}"
+                val action = linkedDraftAction(state.value.drafts[key], linked.prompt.text)
+                if (action == LinkedDraftAction.Fill) fillDraft(key, linked.prompt.text)
+                mutableState.update {
+                    it.copy(linkedPrompt = LinkedPromptOffer(key, linked.prompt, ask = action == LinkedDraftAction.Ask))
+                }
+            }
+        }
+    }
+
+    /** Answers a linked prompt's notice: [replace] puts it in place of the draft. */
+    fun settleLinkedPrompt(replace: Boolean) {
+        val offer = state.value.linkedPrompt ?: return
+        if (replace) fillDraft(offer.draftKey, offer.prompt.text)
+        mutableState.update { it.copy(linkedPrompt = null) }
+    }
+
+    /** A link the app can't open says so rather than being taken for a pairing link. */
+    fun reportUnreadableLink() {
+        mutableState.update { it.copy(error = "Teethree can't open this link.") }
+    }
+
+    // The prompt takes the place of what you'd typed and attached; context you added stays.
+    private fun fillDraft(key: String, text: String) {
+        val draft = state.value.drafts[key] ?: ComposerDraft()
+        saveDraft(key, draft.copy(text = replaceComposerDraftText(draft, text), attachments = emptyList()))
+    }
+
+    private suspend fun openRoute(route: AwarenessRoute.Thread, missing: String): SavedConnection {
         val connection =
             state.value.connections.find {
                 it.environmentId == route.environmentId &&
                     (it.cloudAccountId == null ||
                         it.cloudAccountId == cloud.account.state.value.identity?.accountId)
-            } ?: error("Add this environment in Connections to open its notification.")
+            } ?: error(missing)
         val key = "selected-thread:${connection.id}"
         savedState[key] = route.threadId
         store.activeConnectionId = connection.id
         connectRepository(connection)
+        return connection
     }
 
     fun refreshUsage() =
@@ -1818,7 +1980,9 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
         val owner = state.value.activeConnectionId ?: return
         val current = repository.state.value
         if (current.selectedThreadId != threadId || repository.connectionId != owner) return
-        val request = current.pendingRequests.firstOrNull { it.id == requestId && it.canRespond } ?: return
+        val request =
+            current.pendingRequests.firstOrNull { it.id == requestId && it.canRespond && it.card == null }
+                ?: return
         if (state.value.pendingReplies.any {
             it.connectionId == owner && it.threadId == threadId && it.request.id == requestId
         }) return

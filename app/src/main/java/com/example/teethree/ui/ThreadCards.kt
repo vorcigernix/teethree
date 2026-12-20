@@ -147,25 +147,28 @@ internal fun turnChanges(turn: List<TimelineItem>): TurnChanges? {
  * [changes] maps the id of the item a run's changes stand under to what that run changed: its
  * last reply, or where it ended when it never wrote one (its checkpoint, else its last step).
  * [lastPlanAnchor] is the anchor of the newest plan in the thread: only that one can be live.
+ * [replies] holds each finished run's last reply: the answer you can copy or share.
  */
 @Immutable
 internal class TurnExtras(
     val plans: Map<String, TimelineItem>,
     val changes: Map<String, TurnChanges>,
     val lastPlanAnchor: String?,
+    val replies: Set<String> = emptySet(),
 )
 
 /** A message you sent into a turn that was already running steers it; it does not open a new one. */
 private fun TimelineItem.opensTurn() = type == "user" && !steer
 
 /**
- * [running] says the agent's newest run is still going. Its changes are then left out: they are
- * a run's outcome, and until it ends its latest reply is an interim comment the card would hop
- * between.
+ * [running] says the agent's newest run is still going. Its changes and its reply are then left
+ * out: they are a run's outcome, and until it ends its latest reply is an interim comment the
+ * card would hop between.
  */
 internal fun turnExtras(timeline: List<TimelineItem>, running: Boolean = false): TurnExtras {
     val plans = linkedMapOf<String, TimelineItem>()
     val changes = linkedMapOf<String, TurnChanges>()
+    val replies = linkedSetOf<String>()
     var lastPlanAnchor: String? = null
     var start = 0
     while (start < timeline.size) {
@@ -190,6 +193,9 @@ internal fun turnExtras(timeline: List<TimelineItem>, running: Boolean = false):
             // The desktop saves the checkpoint as it ends the run: a run that has one is over.
             val settled = !newest || !running || run.any { it.type == "checkpoint" }
             if (!settled) return@forEachIndexed
+            run.lastOrNull { it.type == "assistant" }
+                ?.takeIf { !it.streaming && it.text.isNotBlank() }
+                ?.let { replies += it.id }
             val found = turnChanges(run) ?: return@forEachIndexed
             // Stopped or failed before the agent wrote anything: the card stands where it ended.
             val anchor =
@@ -200,7 +206,7 @@ internal fun turnExtras(timeline: List<TimelineItem>, running: Boolean = false):
         }
         start = end
     }
-    return TurnExtras(plans, changes, lastPlanAnchor)
+    return TurnExtras(plans, changes, lastPlanAnchor, replies)
 }
 
 private val CardShape = RoundedCornerShape(20.dp)

@@ -1,14 +1,14 @@
 package com.example.teethree.ui
 
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.placeCursorAtEnd
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -51,10 +52,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,6 +115,8 @@ internal fun TaskComposer(
      * spoken answer (null when voice is unavailable); while listening, the listening sheet shows.
      */
     takeover: (@Composable (startVoice: (() -> Unit)?) -> Unit)? = null,
+    /** A message the agent guesses comes next: it shows while the composer is empty. */
+    suggestion: String? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -131,6 +136,7 @@ internal fun TaskComposer(
     val latestSubmit = rememberUpdatedState(onSubmit)
     val latestSubmitEnabled = rememberUpdatedState(submitEnabled)
     val latestDraftChange = rememberUpdatedState(onDraftChange)
+    val latestSuggestion = rememberUpdatedState(suggestion)
     // The transcript joins whatever was typed, then sends; "Edit text" opens the keyboard on it
     // instead. Screens with approvals pass [onVoiceResult] to route short answers first.
     val beginVoice =
@@ -166,10 +172,8 @@ internal fun TaskComposer(
                 focusWhenShown = true
             }
         }
-    val picker =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            uri?.let(onAttach)
-        }
+    // Above both docks: a photo still lands if the composer switches while the camera is open.
+    val attachSources = rememberAttachSources(onAttach)
     LaunchedEffect(inputMode.voice, focusWhenShown) {
         if (!inputMode.voice && focusWhenShown) {
             focus.requestFocus()
@@ -191,7 +195,7 @@ internal fun TaskComposer(
                     inputMode.onChange(false)
                     focusWhenShown = true
                 },
-                onAttach = { picker.launch(arrayOf("*/*")) },
+                attach = attachSources,
                 enabled = voiceEnabled,
                 attachEnabled = actionsEnabled,
                 chips =
@@ -214,6 +218,12 @@ internal fun TaskComposer(
                     ),
                 target = voiceTarget,
                 draftPreview = editableText,
+                suggestion = suggestion?.takeIf { editableText.isEmpty() },
+                onUseSuggestion = {
+                    latestSuggestion.value?.let {
+                        latestDraftChange.value(replaceComposerDraftText(latestDraft.value, it))
+                    }
+                },
                 onSend = onSubmit,
                 sendEnabled = editable && submitEnabled,
                 sendDescription = submitDescription,
@@ -272,8 +282,21 @@ internal fun TaskComposer(
             Column {
                 AttachmentStrip(draft.attachments, attachmentRemovalEnabled, onRemoveAttachment)
                 ComposerContextStrip(draft.context, attachmentRemovalEnabled, onRemoveContext)
+                // Shown in place of the placeholder; tapping its hint, or typing a space, takes it.
+                val shownSuggestion = suggestion?.takeIf { field.text.isEmpty() }
                 BasicTextField(
                     state = field,
+                    // A phone has no Tab key, and a space has no other use at the start of an
+                    // empty message: it takes the suggestion, as on the desktop's mobile app.
+                    inputTransformation = remember {
+                        InputTransformation {
+                            val offered = latestSuggestion.value
+                            if (offered != null && originalText.isEmpty() && asCharSequence().toString() == " ") {
+                                replace(0, length, offered)
+                                placeCursorAtEnd()
+                            }
+                        }
+                    },
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.Sentences,
                         autoCorrectEnabled = true,
@@ -288,6 +311,21 @@ internal fun TaskComposer(
                             .onFocusChanged { focused = it.isFocused }
                             .onPreviewKeyEvent { event ->
                                 val native = event.nativeKeyEvent
+                                // On a keyboard, Tab takes the suggestion, as on the desktop.
+                                val offered = latestSuggestion.value
+                                if (
+                                    native.keyCode == android.view.KeyEvent.KEYCODE_TAB &&
+                                        offered != null &&
+                                        field.text.isEmpty() &&
+                                        !native.isShiftPressed &&
+                                        !native.isCtrlPressed &&
+                                        !native.isAltPressed &&
+                                        !native.isMetaPressed
+                                ) {
+                                    if (native.action == android.view.KeyEvent.ACTION_DOWN)
+                                        field.setTextAndPlaceCursorAtEnd(offered)
+                                    return@onPreviewKeyEvent true
+                                }
                                 enter.handle(
                                     native.keyCode == android.view.KeyEvent.KEYCODE_ENTER ||
                                         native.keyCode ==
@@ -307,25 +345,42 @@ internal fun TaskComposer(
                             .testTag(textFieldTag)
                             .semantics { contentDescription = "Message" },
                     decorator = { input ->
-                        Box(
+                        Row(
                             Modifier.fillMaxWidth()
                                 .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)
                                 .heightIn(min = 32.dp)
                         ) {
-                            if (field.text.isEmpty()) {
-                                Text(
-                                    placeholder,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = colors.onSurfaceVariant,
-                                )
+                            Box(Modifier.weight(1f)) {
+                                if (field.text.isEmpty()) {
+                                    Text(
+                                        shownSuggestion ?: placeholder,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                input()
                             }
-                            input()
+                            if (shownSuggestion != null && editable)
+                                Text(
+                                    "Space to use",
+                                    Modifier.padding(start = 8.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(role = Role.Button, onClickLabel = "Use the suggested message") {
+                                            field.setTextAndPlaceCursorAtEnd(shownSuggestion)
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                        .testTag("composer-suggestion"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.primary,
+                                )
                         }
                     },
                 )
                 ComposerActions(
                     enabled = actionsEnabled,
-                    onAttach = onAttach,
+                    attach = attachSources,
                     onDictated = {
                         onDraftChange(
                             replaceComposerDraftText(

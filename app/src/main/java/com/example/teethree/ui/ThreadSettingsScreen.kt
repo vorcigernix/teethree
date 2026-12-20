@@ -36,7 +36,10 @@ import com.example.teethree.data.T3Provider
 import com.example.teethree.data.T3Repository
 import com.example.teethree.data.T3Thread
 import com.example.teethree.data.ThreadControls
+import com.example.teethree.data.listedThreadGroups
+import com.example.teethree.data.threadGroupsOn
 import com.example.teethree.data.providerManagedChild
+import com.example.teethree.data.snoozeWakeLabel
 import com.example.teethree.ui.adaptive.AdaptiveAlertDialog as AlertDialog
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
@@ -57,6 +60,7 @@ fun ThreadSettingsScreen(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var newGroup by remember { mutableStateOf(false) }
     val canOperate =
         state.connectionStatus == ConnectionStatus.Connected &&
             "orchestration:operate" in state.scopes &&
@@ -182,6 +186,37 @@ fun ThreadSettingsScreen(
                 Text("Worktree: $it", style = MaterialTheme.typography.bodySmall)
             }
             HorizontalDivider()
+            if (threadGroupsOn(state.serverConfig)) {
+                val groups = listedThreadGroups(state.threads)
+                ChoiceField(
+                    "Group",
+                    thread.group?.name ?: "None",
+                    if (!canOperate) emptyList()
+                    else
+                        groups.filter { it.id != thread.group?.id }.map { it.id to it.name } +
+                            listOfNotNull(
+                                NewGroupChoice to "New group…",
+                                (NoGroupChoice to "Remove from group").takeIf { thread.group != null },
+                            ),
+                ) { choice ->
+                    when (choice) {
+                        NewGroupChoice -> newGroup = true
+                        NoGroupChoice -> action { controls.setGroup(thread, null) }
+                        else -> groups.find { it.id == choice }?.let { group -> action { controls.setGroup(thread, group) } }
+                    }
+                }
+                if (newGroup)
+                    GroupPickerDialog(
+                        groups,
+                        title = "New group",
+                        onJoin = { group ->
+                            newGroup = false
+                            if (group != thread.group) action { controls.setGroup(thread, group) }
+                        },
+                        onDismiss = { newGroup = false },
+                        showGroups = false,
+                    )
+            }
             TextButton(
                 onClick = { action { controls.setPinned(thread.id, !thread.pinned) } },
                 enabled = canOperate,
@@ -190,7 +225,7 @@ fun ThreadSettingsScreen(
             }
             if (thread.snoozedUntil != null) {
                 Text(
-                    "Snoozed until ${thread.snoozedUntil}",
+                    snoozeWakeLabel(thread.snoozedUntil, Instant.now()) ?: "Snoozed",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 TextButton(
@@ -240,3 +275,7 @@ fun ThreadSettingsScreen(
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
         )
 }
+
+// Group ids are letters, digits, dashes and underscores, so these can't be mistaken for one.
+private const val NewGroupChoice = ":new"
+private const val NoGroupChoice = ":none"

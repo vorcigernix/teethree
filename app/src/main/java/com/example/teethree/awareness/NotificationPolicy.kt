@@ -10,16 +10,20 @@ import kotlinx.serialization.json.put
 data class AwarenessPreferences(
     val notificationsEnabled: Boolean = true,
     val ongoingEnabled: Boolean = true,
+    /** Alert only when a thread needs you: approvals, questions and failures, not finished turns. */
+    val onlyWhenNeeded: Boolean = false,
 )
 
 sealed interface AwarenessRoute {
-    data class Thread(val environmentId: String, val threadId: String) : AwarenessRoute
+    /** [prompt] is what a thread link asks to write in it, as the link carried it. */
+    data class Thread(val environmentId: String, val threadId: String, val prompt: String? = null) : AwarenessRoute
 
     data object Usage : AwarenessRoute
 }
 
 fun parseAwarenessRoute(value: String): AwarenessRoute? {
     val uri = runCatching { URI(value) }.getOrNull() ?: return null
+    if (uri.scheme == "https") return hostedThreadLink(uri)
     if (
         uri.scheme !in setOf("teethree", "t3code-native") ||
             uri.rawQuery != null ||
@@ -32,6 +36,39 @@ fun parseAwarenessRoute(value: String): AwarenessRoute? {
     if (path == "/settings/usage") return AwarenessRoute.Usage
     return parseThreadPath(path.orEmpty())
 }
+
+/** Where T3 Code's copied thread links point; the hosted app hands them to an app that opens them. */
+const val HostedAppHost = "app.t3.codes"
+
+/** A thread link copied from T3 Code, if [value] is one. */
+fun hostedThreadLink(value: String): AwarenessRoute.Thread? =
+    runCatching { URI(value.trim()) }.getOrNull()?.takeIf { it.scheme == "https" }?.let(::hostedThreadLink)
+
+/**
+ * https://app.t3.codes/threads/<environment>/<thread>, maybe with a `prompt` to write in the
+ * thread. The ids are percent-escaped as the desktop writes them. A link to one of the thread's
+ * own pages, such as its files or git view, opens the thread.
+ */
+internal fun hostedThreadLink(uri: URI): AwarenessRoute.Thread? {
+    if (
+        uri.host?.lowercase() != HostedAppHost ||
+            uri.rawUserInfo != null ||
+            (uri.port != -1 && uri.port != 443)
+    )
+        return null
+    val pieces = uri.rawPath?.split('/') ?: return null
+    val route = parseThreadPath(pieces.take(4).joinToString("/")) ?: return null
+    val prompt =
+        uri.rawQuery?.split('&')?.firstNotNullOfOrNull { pair ->
+            val parts = pair.split('=', limit = 2)
+            if (decodeQuery(parts[0]) == "prompt") decodeQuery(parts.getOrElse(1) { "" }) else null
+        }
+    return route.copy(prompt = prompt)
+}
+
+// A query reads as a form does: a plus is a space.
+private fun decodeQuery(value: String): String? =
+    runCatching { URLDecoder.decode(value, Charsets.UTF_8.name()) }.getOrNull()
 
 internal fun parseThreadPath(value: String): AwarenessRoute.Thread? {
     if (value.trim() != value || '?' in value || '#' in value) return null
@@ -100,7 +137,7 @@ fun relayDeviceRegistration(
             )
             put("notifyOnApproval", true)
             put("notifyOnInput", true)
-            put("notifyOnCompletion", true)
+            put("notifyOnCompletion", !preferences.onlyWhenNeeded)
             put("notifyOnFailure", true)
         },
     )

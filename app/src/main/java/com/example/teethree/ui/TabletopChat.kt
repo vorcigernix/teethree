@@ -6,8 +6,6 @@ import com.example.teethree.data.ownRunLive
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.CompositionLocalProvider
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -124,10 +122,7 @@ internal fun TabletopChat(
         )
     val voice = conversation.voice
     val startVoice = rememberVoiceStarter(voice, conversation.handle)
-    val picker =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            uri?.let(onAttach)
-        }
+    val attachSources = rememberAttachSources(onAttach)
     val density = LocalDensity.current
     var top by remember { mutableFloatStateOf(0f) }
     val upper = with(density) { (hingeTop - top).coerceAtLeast(0f).toDp() }
@@ -223,7 +218,7 @@ internal fun TabletopChat(
                         else if (conversation.speakingId != null) conversation.skipSpeaking()
                     },
                     onKeyboard = onKeyboard,
-                    onAttach = { picker.launch(arrayOf("*/*")) },
+                    attach = attachSources,
                 )
                 if (wide) HeardCard(lastSent, voice, conversation.handsFree, sideCard)
             }
@@ -575,7 +570,7 @@ private fun MicColumn(
     onStart: (hold: Boolean) -> Unit,
     onPause: () -> Unit,
     onKeyboard: () -> Unit,
-    onAttach: () -> Unit,
+    attach: AttachSources,
 ) {
     val outer = if (compact) 150.dp else 200.dp
     val halo = if (compact) 124.dp else 160.dp
@@ -636,13 +631,15 @@ private fun MicColumn(
                 enabled = voice.listening || speaking,
                 size = side,
             )
-            DockCircleButton(
-                Icons.Outlined.AddPhotoAlternate,
-                "Attach image or file",
-                onAttach,
-                enabled = enabled,
-                size = side,
-            )
+            AttachMenu(attach) { open ->
+                DockCircleButton(
+                    Icons.Outlined.AddPhotoAlternate,
+                    "Attach image or file",
+                    open,
+                    enabled = enabled,
+                    size = side,
+                )
+            }
         }
     }
 }

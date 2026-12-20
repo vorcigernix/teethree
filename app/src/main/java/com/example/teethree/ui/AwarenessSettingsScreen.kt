@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
@@ -118,7 +119,8 @@ fun AwarenessSettingsScreen(
                 Column(Modifier.weight(1f)) {
                     Text("Agent alerts", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Approvals, questions, completed work and failures.",
+                        if (preferences.onlyWhenNeeded) "Approvals, questions and failures."
+                        else "Approvals, questions, completed work and failures.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -126,6 +128,28 @@ fun AwarenessSettingsScreen(
                     checked = preferences.notificationsEnabled,
                     onCheckedChange = {
                         preferences = preferences.copy(notificationsEnabled = it)
+                        store.save(preferences)
+                        onPreferencesChanged()
+                    },
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth()
+                    .alpha(if (preferences.notificationsEnabled) 1f else 0.45f),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Only when a thread needs you", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Approvals, questions and failures. Finished turns stay quiet.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Switch(
+                    checked = preferences.onlyWhenNeeded,
+                    enabled = preferences.notificationsEnabled,
+                    onCheckedChange = {
+                        preferences = preferences.copy(onlyWhenNeeded = it)
                         store.save(preferences)
                         onPreferencesChanged()
                     },

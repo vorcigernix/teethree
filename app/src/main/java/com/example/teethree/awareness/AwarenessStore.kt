@@ -32,6 +32,7 @@ class AwarenessStore(context: Context) {
         AwarenessPreferences(
             preferences.getBoolean("notifications", true),
             preferences.getBoolean("ongoing", true),
+            preferences.getBoolean("onlyWhenNeeded", false),
         )
 
     fun save(value: AwarenessPreferences) {
@@ -39,6 +40,7 @@ class AwarenessStore(context: Context) {
             .edit()
             .putBoolean("notifications", value.notificationsEnabled)
             .putBoolean("ongoing", value.ongoingEnabled)
+            .putBoolean("onlyWhenNeeded", value.onlyWhenNeeded)
             .apply()
         val identity = preferences.getString("userId", null)
         if (identity != null)

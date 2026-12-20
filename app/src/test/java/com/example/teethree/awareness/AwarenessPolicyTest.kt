@@ -86,6 +86,23 @@ class AwarenessPolicyTest {
         )
         assertFalse(ready.containsKey("apsEnvironment"))
         assertFalse(ready.containsKey("pushToStartToken"))
+        assertEquals("true", ready["preferences"]!!.jsonObject["notifyOnCompletion"].toString())
+        val quiet =
+            relayDeviceRegistration(
+                    "device",
+                    "Android",
+                    37,
+                    "1.0",
+                    "com.example.teethree",
+                    "token",
+                    AwarenessPreferences(onlyWhenNeeded = true),
+                    true,
+                )["preferences"]!!
+                .jsonObject
+        assertEquals("false", quiet["notifyOnCompletion"].toString())
+        for (needsYou in listOf("notifyOnApproval", "notifyOnInput", "notifyOnFailure"))
+            assertEquals(needsYou, "true", quiet[needsYou].toString())
+        assertEquals("true", quiet["notificationsEnabled"].toString())
         val presentation =
             ActivityPresentation(
                 mapOf(

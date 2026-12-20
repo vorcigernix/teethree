@@ -107,6 +107,7 @@ class CloudHttpException(
                 "This computer's T3 Connect tunnel was released. Start T3 Code on that computer to reconnect."
             reason == "origin_unreachable" ->
                 "The tunnel is online, but T3 Code on the computer is not responding."
+            reason == ConnectApprovalPending -> "This phone is waiting for approval on the host."
             status == 401 -> "T3 Connect sign-in expired. Sign in again."
             status == 403 -> "Your T3 Connect account cannot access this environment."
             status == 404 -> "This T3 Connect environment is no longer available."
@@ -116,6 +117,35 @@ class CloudHttpException(
             else -> "T3 Connect returned HTTP $status."
         }
     )
+
+/** What the host answers while it requires approval for new T3 Connect devices. */
+internal const val ConnectApprovalPending = "connect_approval_pending"
+
+/**
+ * The host requires approval for new T3 Connect devices and nobody has approved this phone yet.
+ * Someone approves it on a device already connected to [host], or with
+ * `t3 auth connect-device approve <code>` there, matching [code]. The phone keeps asking until then.
+ */
+class ConnectApprovalPendingException(val host: String, val code: String) :
+    IOException("Approve this phone on $host. It shows code $code.")
+
+private const val Base64UrlAlphabet =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+private const val PairingCodeAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+
+/**
+ * The short code T3 Code shows next to a waiting device, read from the first eight characters of
+ * its proof key thumbprint, so the approver can tell this phone from any other. Matches
+ * `connectDeviceVerificationCode` in T3 Code's contracts.
+ */
+internal fun connectDeviceVerificationCode(thumbprint: String): String {
+    val code =
+        thumbprint.take(8).map { character ->
+            PairingCodeAlphabet[
+                Base64UrlAlphabet.indexOf(character).coerceAtLeast(0) % PairingCodeAlphabet.length]
+        }.joinToString("")
+    return code.take(4) + "-" + code.drop(4)
+}
 
 internal fun invalidCloudResponse(): Nothing =
     throw IOException("T3 Connect returned an invalid response.")

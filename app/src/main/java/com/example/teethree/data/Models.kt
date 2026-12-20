@@ -90,7 +90,32 @@ data class T3Thread(
      * on you, whatever it asks itself.
      */
     val childAsks: Boolean = false,
+    /** Moving to, or moved to, a linked machine. Null for a thread that stays here. */
+    val handoff: ThreadHandoff? = null,
+    /** The group it lists in, as the desktop has it. Null while its machine doesn't group. */
+    val group: ThreadGroup? = null,
+    /** Null when the latest run never started, or the host doesn't say. */
+    val latestRunStartedAt: String? = null,
 )
+
+/**
+ * A thread moving to a linked machine. `pending` waits for the thread's turn to end, `departing`
+ * takes no new runs, `departed` carries on there as [threadId] and only reads here, and `failed`
+ * stays until dismissed.
+ */
+@Serializable
+data class ThreadHandoff(
+    val state: String,
+    val handoffId: String,
+    val environmentId: String,
+    val label: String,
+    val threadId: String? = null,
+    val lastError: String? = null,
+) {
+    /** Nothing new can start here: it is leaving or has left. */
+    val readsOnly: Boolean
+        get() = state == "departing" || state == "departed"
+}
 
 @Serializable
 data class T3Model(
@@ -166,6 +191,11 @@ data class RuntimeRequest(
     val canRespond: Boolean,
     val options: List<ApprovalOption>,
     val questions: List<UserQuestion>,
+    /**
+     * Set for a request answered through its own call: a secret, a report, a move or a link.
+     * Such answers are never queued for later, so the card is not saved with queued replies.
+     */
+    @kotlinx.serialization.Transient val card: AgentCard? = null,
 )
 
 enum class ConnectionStatus {
@@ -203,4 +233,11 @@ data class RepositoryState(
     val offlineSince: Long? = null,
     /** The last moment the session was live, if it ever was in this process. */
     val lastLiveAt: Long? = null,
+    /**
+     * The host approves new T3 Connect devices and hasn't approved this phone yet: the code it
+     * shows next to the request. Null otherwise.
+     */
+    val approvalCode: String? = null,
+    /** The open thread's suggested next prompt, while its machine makes them. */
+    val promptSuggestion: PromptSuggestion? = null,
 )

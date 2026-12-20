@@ -10,6 +10,10 @@ internal class ThreadProjection(
     private val latestLocalOrdinal: Long? = null,
     private val partial: Boolean = false,
 ) {
+    /** The last event this projection holds, where a resumed subscription picks up. */
+    val resumeSequence: Long
+        get() = sequence
+
     private data class Row(
         val sourceThreadId: String,
         val sourceItemId: String,
@@ -160,7 +164,42 @@ internal class ThreadProjection(
         rows.addAll(retained)
     }
 
-    fun pendingRequests(): List<RuntimeRequest> =
+    fun pendingRequests(): List<RuntimeRequest> = runtimeRequests() + agentCards()
+
+    /**
+     * Cards an agent is waiting on in this thread. One inherited from another thread (a fork) can
+     * only be answered where it was asked, so only this thread's own count.
+     */
+    private fun agentCards(): List<RuntimeRequest> =
+        rows
+            .filterNot { it.inherited }
+            .mapNotNull { row -> agentCard(row.sourceThreadId, row.raw) }
+            .distinctBy { it.itemId }
+            .map { card ->
+                RuntimeRequest(
+                    id = "card:${card.itemId}",
+                    kind =
+                        when (card) {
+                            is SecretCard -> "secret"
+                            is FeedbackCard -> "feedback"
+                            is HandoffCard -> "handoff"
+                            is LinkCard -> "link"
+                        },
+                    prompt =
+                        when (card) {
+                            is SecretCard -> card.reason.ifBlank { card.label }
+                            is FeedbackCard -> card.subject
+                            is HandoffCard -> card.continuationPrompt.orEmpty()
+                            is LinkCard -> card.reason
+                        },
+                    canRespond = true,
+                    options = emptyList(),
+                    questions = emptyList(),
+                    card = card,
+                )
+            }
+
+    private fun runtimeRequests(): List<RuntimeRequest> =
         requests.values.mapNotNull { raw ->
             val request = raw.jsonObject
             if (request.string("status") != "pending") return@mapNotNull null

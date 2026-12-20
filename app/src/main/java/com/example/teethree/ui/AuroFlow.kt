@@ -13,6 +13,8 @@ import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -69,10 +72,17 @@ import kotlinx.coroutines.launch
  * a dark pool settles at the top, a cool light catches the upper right, and the body drifts like
  * a liquid behind a bevelled glass edge.
  *
- * Behind a live surface sits its ambient light. Three soft lights travel slowly around the
- * surface's edge, on the surface's own clock: one circuit for every two waves of its flow. Where
- * a light passes, the glass rim of the surface catches its colour, so the backdrop reads as a
- * reflection of what the surface is doing, not as decoration next to it. The light is drawn by
+ * Its light follows the luma sweep of Gemini's image cards: calm, but always going somewhere.
+ * When a surface comes alive the light blooms out from its middle like an opening iris, then
+ * draws back to the glass rim, where one broad wedge of it travels round the edge: violet at its
+ * tail and cyan at its head, or rose into coral for a request. The wedge glides rather than
+ * spins. Its pace eases a little faster and slower and never quite repeats. Each time the work
+ * moves on (a new step, the agent starting or finishing a reply) the wedge surges ahead and
+ * brightens, then settles, and the listening sheet's rim brightens with your voice, so the
+ * motion answers what is actually happening. When the action ends the light fades out over a
+ * breath, and everything goes still.
+ *
+ * Behind a live surface a short, soft halo follows the wedge out onto the screen. It is drawn by
  * the screen, in one layer behind all of its content (see [AmbientStage]); it never washes over
  * text, cards or the dock.
  *
@@ -231,23 +241,65 @@ internal fun OffResin(content: @Composable () -> Unit) {
 
 /**
  * The design's speeds and flow are tuned for a canvas preview; on a phone at arm's length they
- * read as still. Everything runs [Tempo] times faster and the resin flows [FlowBoost] times
- * further, keeping the ratios between surfaces: calm, but visibly alive.
+ * read as still. The resin's body runs [Tempo] times faster and flows [FlowBoost] times further,
+ * keeping the ratios between surfaces. The travelling wedge carries the motion now, so the body
+ * only has to drift.
  */
-private const val Tempo = 4.5f
-private const val FlowBoost = 1.7f
+private const val Tempo = 3.2f
+private const val FlowBoost = 1.4f
 
-/** How strongly a surface's rim picks up the colour of a light passing behind it. */
+/** How strongly a surface's rim carries its light. */
 private const val RimEcho = .5f
 
-// Shared by the resin and its glow, so both agree on where each light is at every moment.
+/** Rounds of the edge per second the wedge travels at a palette speed of 1: about nine seconds a round for the sheets. */
+private const val SweepTempo = .7f
+
+/** The bloom: from the first light in the middle to the light settled on the rim. */
+private const val BloomMillis = 2600
+
+/** Light arrives with some weight, and leaves over a breath, gathering pace, rather than switching off. */
+private const val ArriveMillis = 900
+private const val FadeMillis = 1400
+private val FadeEasing = CubicBezierEasing(.4f, 0f, 1f, 1f)
+
+/** A surge: how far round the wedge jumps ahead when the work moves on, and how it settles. */
+private const val SurgeTurn = .22f
+private const val SurgeMillis = 1300
+private val SurgeEasing = CubicBezierEasing(.16f, 1f, .3f, 1f)
+
+/** How brightly light floods a surface while it blooms, and lights its rim once settled. */
+private const val FloodGain = .8f
+private const val RimGain = 1.5f
+
+/**
+ * The halo a live surface throws on the screen, relative to the reach and strength each surface
+ * asks for: shorter and softer than the light on the surface itself, so the screen stays calm.
+ */
+private const val HaloReach = .62f
+private const val HaloGain = .8f
+
+/**
+ * How far round a surface's wedge turns as the surface travels one [PositionSpan] down the
+ * screen, as if lit from a fixed point: scroll a live card and its light rolls with it.
+ */
+private const val PositionTurn = .25f
+private val PositionSpan = 800.dp
+
+private const val TwoPi = (2 * PI).toFloat()
+
+// Shared by the resin and its halo, so both agree on where the light is at every moment.
 //
 // perimeter(): how far along the rounded rectangle's edge the point nearest to p lies, 0..1
 // clockwise from the top centre (p relative to the centre, y down; b = half size minus radius).
-// lights(): how strongly each of the three lights reaches that part of the edge. Where the
-// lights are comes in as lightsAt, worked out once per frame by [lightsAt] below.
-private const val AMBIENT_LIGHTS_AGSL = """
-uniform float3 lightsAt;
+// wedge(): the one broad wedge of light, given how far past its tail a point of the edge lies
+// (0..1). It rises over a quarter of the edge, holds for a little over a quarter, and falls over
+// a quarter; the rest of the edge stays dark. sweepColor(): the tail of the wedge in a, its head
+// in b, the dark rest in c. Where the tail is comes in as sweepAt, worked out once per frame by
+// [sweepAt] below; boost brightens the wedge (a surge, or a voice), and reveal is the bloom.
+private const val SWEEP_AGSL = """
+uniform float sweepAt;
+uniform float boost;
+uniform float reveal;
 float perimeter(float2 p, float2 b, float r) {
     float2 a = abs(p);
     float2 q = a - b;
@@ -266,33 +318,41 @@ float perimeter(float2 p, float2 b, float r) {
     return along / (4.0 * quarter);
 }
 
-float lobe(float u, float at, float width) {
-    float d = abs(fract(u - at + 0.5) - 0.5) / width;
-    return exp(-d * d);
+float wedge(float d) {
+    return smoothstep(0.0, 0.25, d) * (1.0 - smoothstep(0.53, 0.78, d));
 }
 
-float3 lights(float u) {
-    return float3(lobe(u, lightsAt.x, 0.17), lobe(u, lightsAt.y, 0.17), lobe(u, lightsAt.z, 0.15));
+float3 sweepColor(float d, float w, float3 a, float3 b, float3 c) {
+    return mix(c, mix(a, b, smoothstep(0.12, 0.7, d)), w);
 }
 """
 
 /**
- * Where the three lights are along a surface's edge (0..1, clockwise from the top centre) at
- * resin time [tau] = time * speed. A and B sit opposite each other and circle once for every two
- * waves of the flow; C wanders at a little over half their pace, so the composition keeps
- * changing. At tau = 0, A is at the lower left, by the resin's accent, and B at the upper right,
- * by its cool light. The resin and its glow both use this, so they always agree.
+ * Where the tail of the wedge is along a surface's edge (0..1, clockwise from the top centre) at
+ * resin time [t], for a surface whose palette runs at [speed]. A calm glide: on two slow beats
+ * that never line up it eases a little faster and slower, so the pace never quite repeats. At
+ * rest the wedge lights the upper left, from the resin's warm accent towards its cool light.
+ */
+private fun sweepAt(t: Float, speed: Float): Float {
+    val breathe = .055f * sin(t * TwoPi / 11.3f) + .025f * sin(t * TwoPi / 7.1f + 1.3f)
+    val x = .62f + t * speed * SweepTempo + breathe
+    return x - floor(x)
+}
+
+/**
+ * Points [light]'s wedge for resin time [t]: where it is, plus any surge and the turn its place
+ * on screen gives it ([span] is [PositionSpan] in pixels); how much brighter it burns (a surge
+ * settling, or the voice the surface listens to); and how far its bloom has got. The resin and
+ * its halo both use this, so they always agree.
  */
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun RuntimeShader.setLightsAt(tau: Float) {
-    val turn = tau / (4f * PI.toFloat())
-    fun wrap(x: Float) = x - floor(x)
-    setFloatUniform(
-        "lightsAt",
-        wrap(.625f + turn + .03f * sin(tau * .7f)),
-        wrap(.125f + turn + .03f * sin(tau * .6f + 2f)),
-        wrap(.375f + turn * .55f),
-    )
+private fun RuntimeShader.setSweep(light: AmbientLight, t: Float, speed: Float, span: Float) {
+    val at = sweepAt(t, speed) + light.surge.value + PositionTurn * light.bounds.top / span
+    setFloatUniform("sweepAt", at - floor(at))
+    val surging = ((light.surge.targetValue - light.surge.value) / SurgeTurn).coerceIn(0f, 1f)
+    val voice = (light.glow.level?.invoke() ?: 0f).coerceIn(0f, 1f)
+    setFloatUniform("boost", maxOf(surging, .8f * voice))
+    setFloatUniform("reveal", light.reveal.value)
 }
 
 private const val AURO_FLOW_AGSL = """
@@ -311,6 +371,9 @@ uniform float height;
 uniform float coolAmt;
 uniform float grain;
 uniform float echo;
+uniform float floodGain;
+uniform float rimGain;
+uniform float2 focus;
 uniform float3 accent;
 uniform float3 body;
 uniform float3 pool;
@@ -320,7 +383,7 @@ uniform float3 glowB;
 uniform float3 glowC;
 
 float hash(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
-$AMBIENT_LIGHTS_AGSL
+$SWEEP_AGSL
 half4 main(float2 frag) {
     float2 p = frag - size * 0.5;
     float2 inner = size * 0.5 - float2(radius);
@@ -361,10 +424,30 @@ half4 main(float2 frag) {
     float rim = exp(-dist / 1.6);
     col += rim * lightAmt * mix(accent * 0.34, coolColor * 0.75, uv.x);
     if (echo > 0.0) {
-        // The glass edge catches whichever ambient light is passing behind it.
-        float3 w = lights(perimeter(p, inner, radius));
-        float3 passing = glowA * w.x + glowB * w.y + glowC * (0.8 * w.z);
-        col += passing * echo * (0.9 * exp(-dist / 2.2) + 0.16 * exp(-dist / max(bevel * 0.8, 1.0)));
+        // Where along the edge, read along a ray from the middle: the nearest edge would jump
+        // across the card's midline, which the bloom would show as a seam.
+        float2 edgePoint = p / max(max(abs(p.x) / (size.x * 0.5), abs(p.y) / (size.y * 0.5)), 0.0001);
+        float past = fract(perimeter(edgePoint, inner, radius) - sweepAt);
+        float w = wedge(past);
+        // Towards the middle the sweep gives way to an even glow, so its sectors never meet in
+        // a point there.
+        float around = smoothstep(0.0, 0.7, length(p / (size * 0.5)));
+        float lit = mix(0.45, w, around);
+        // The bloom opens out from the focus like an iris, stretched to the surface's shape so
+        // it reaches every edge together, with a soft front rather than a hard circle...
+        float2 fo = focus * size;
+        float2 extent = max(max(fo, size - fo), float2(1.0));
+        float spread = length((frag - fo) / extent) * 0.7071;
+        float iris = 1.0 - smoothstep(reveal * 1.35 - 0.35, reveal * 1.35, spread);
+        // ...then hollows out from the middle and leaves the light on the glass rim, where only
+        // the wedge stays bright.
+        float hole = clamp((reveal - 0.3) / 0.7, 0.0, 1.0);
+        float rest = 1.0 - hole * 0.93;
+        float soft = mix(min(size.x, size.y) * 0.5 / density, bevel * 1.15, hole);
+        float rimShape = 0.5 * exp(-dist / 1.8) + 0.55 * exp(-dist / max(soft, 1.0));
+        float frame = mix(1.0, rimShape, hole);
+        float amount = iris * frame * (rest + (1.0 - rest) * lit) * (1.0 + boost * lit);
+        col += sweepColor(past, w * around, glowA, glowB, glowC) * amount * echo * mix(floodGain, rimGain, hole);
     }
     float fx = (q.x - 0.67) / 0.15;
     float frost = exp(-fx * fx) * smoothstep(0.4, 0.9, q.y);
@@ -373,10 +456,10 @@ half4 main(float2 frag) {
 }
 """
 
-// The light behind a surface. Its strength falls off with the distance from the surface's edge,
-// measured in units of the glow's reach on each axis, so it ends exactly at the reach on every
-// side. It reaches further and shines brighter where a light currently is, and keeps a faint
-// halo everywhere else. Premultiplied output, so it composites as light.
+// The halo behind a surface. Its strength falls off with the distance from the surface's edge,
+// measured in units of the halo's reach on each axis, so it ends exactly at the reach on every
+// side. It reaches further and shines brighter where the wedge is, keeps only a faint glow
+// everywhere else, and grows out with the bloom. Premultiplied output, so it composites as light.
 private const val AMBIENT_GLOW_AGSL = """
 uniform float2 cardSize;
 uniform float2 cardCenter;
@@ -390,7 +473,7 @@ uniform float3 colorB;
 uniform float3 colorC;
 
 float hash(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
-$AMBIENT_LIGHTS_AGSL
+$SWEEP_AGSL
 half4 main(float2 frag) {
     float2 p = frag - cardCenter;
     float2 inner = cardSize * 0.5 - float2(radius);
@@ -404,15 +487,13 @@ half4 main(float2 frag) {
     float2 dir = len > 0.0001 ? o / len : (d.x > d.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
     float x = length(dir * max(sd, 0.0) / reach);
 
-    float3 w = lights(perimeter(p, inner, radius));
-    float lit = w.x + w.y + 0.8 * w.z;
-    // Saturate smoothly where lights overlap: a hard clamp would draw a crease along the edge
-    // of the overlap.
-    float glow = 1.0 - exp(-1.6 * lit);
-    float xr = x / (0.68 + 0.42 * glow);
-    float fall = exp(-xr * xr * 4.2) * (1.0 - smoothstep(0.6, 1.0, x));
-    float3 col = (colorA * w.x + colorB * w.y + colorC * (0.8 * w.z) + (colorA + colorB + colorC) * 0.05) / (lit + 0.15);
-    float alpha = clamp(intensity * fall * (0.2 + 0.95 * glow), 0.0, 0.85);
+    float past = fract(perimeter(p, inner, radius) - sweepAt);
+    float w = wedge(past);
+    float lit = w * (1.0 + 0.6 * boost);
+    float xr = x / (0.5 + 0.5 * min(lit, 1.3));
+    float fall = exp(-xr * xr * 4.0) * (1.0 - smoothstep(0.6, 1.0, x));
+    float3 col = sweepColor(past, w, colorA, colorB, colorC);
+    float alpha = clamp(intensity * smoothstep(0.0, 0.55, reveal) * fall * (0.1 + 0.9 * lit), 0.0, 0.8);
     float n = (hash(floor(frag)) - 0.5) * grain * alpha;
     return half4(half3(clamp(col * alpha + n, 0.0, 1.0)), alpha);
 }
@@ -498,6 +579,10 @@ private fun auroShader(palette: AuroPalette, bevel: Float) = RuntimeShader(AURO_
     setFloatUniform("height", palette.height)
     setFloatUniform("coolAmt", palette.coolAmount)
     setFloatUniform("grain", palette.grain)
+    setFloatUniform("floodGain", FloodGain)
+    setFloatUniform("rimGain", RimGain)
+    // The bloom opens from the middle of the surface.
+    setFloatUniform("focus", .5f, .5f)
     setFloatUniform("accent", palette.accent.rgb())
     setFloatUniform("body", palette.body.rgb())
     setFloatUniform("pool", palette.pool.rgb())
@@ -549,6 +634,15 @@ internal class AmbientLight {
 
     /** Fades in when the surface starts glowing and out when it stops or leaves. */
     val strength = Animatable(0f)
+
+    /** The bloom, 0..1: light opening out from the middle of the surface, then settling on its rim. */
+    val reveal = Animatable(0f)
+
+    /** How far round the edge surges have carried the wedge, in rounds; it eases to each new target. */
+    val surge = Animatable(0f)
+
+    /** The last [auroFlow] pulse key seen, to tell a change from the first sight of one. */
+    internal var pulse: Any? = NoPulse
     internal var attached = false
     private var shader: RuntimeShader? = null
 
@@ -564,13 +658,13 @@ internal class AmbientLight {
         if (amount <= .004f) return
         val surface = shown.size
         val topLeft = origin + (shown.topLeft - bounds.topLeft)
-        val rx = glow.reachX.toPx()
-        val ry = glow.reachY.toPx()
+        val rx = glow.reachX.toPx() * HaloReach
+        val ry = glow.reachY.toPx() * HaloReach
         val box = Size(surface.width + 2 * rx, surface.height + 2 * ry)
-        val swell = 1f + .45f * (glow.level?.invoke() ?: 0f).coerceIn(0f, 1f)
+        val swell = 1f + .3f * (glow.level?.invoke() ?: 0f).coerceIn(0f, 1f)
         // On a dark screen the glow adds light; on a light one it is a faint tint.
         val blend = if (dark) BlendMode.Screen else BlendMode.SrcOver
-        val scale = if (dark) 1f else .42f
+        val scale = (if (dark) 1f else .42f) * HaloGain
         translate(topLeft.x - rx, topLeft.y - ry) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val s = shader ?: RuntimeShader(AMBIENT_GLOW_AGSL).also { shader = it }
@@ -581,7 +675,7 @@ internal class AmbientLight {
                 // Keep a hair of light under the antialiased edge. Once the surface is gone its
                 // light fades out whole, as a soft pool rather than an empty outline.
                 s.setFloatUniform("cut", if (opaque && attached) 2f * density else 1e9f)
-                s.setLightsAt(time() * speed)
+                s.setSweep(this@AmbientLight, time(), speed, PositionSpan.toPx())
                 s.setFloatUniform("intensity", amount * swell * scale)
                 s.setFloatUniform("grain", .016f)
                 s.setFloatUniform("colorA", colors.a.rgb())
@@ -596,7 +690,7 @@ internal class AmbientLight {
                 scale(box.width / box.height, 1f, center) {
                     drawCircle(
                         Brush.radialGradient(
-                            0f to colors.a.copy(alpha = .4f * amount * scale),
+                            0f to colors.a.copy(alpha = .4f * amount * scale * reveal.value),
                             1f to Color.Transparent,
                             center = center,
                             radius = r,
@@ -650,7 +744,7 @@ internal class AmbientStage {
             return
         }
         scope.launch {
-            light.strength.animateTo(0f, tween(450))
+            light.strength.animateTo(0f, tween(FadeMillis, easing = FadeEasing))
             if (!light.attached) lights -= light
         }
     }
@@ -658,6 +752,15 @@ internal class AmbientStage {
 
 /** The stage live surfaces below this point light. Null where no screen draws one. */
 internal val LocalAmbientStage = compositionLocalOf<AmbientStage?> { null }
+
+/**
+ * What the agent is doing right now, as a key that changes each time its work moves on. Live
+ * surfaces below this point surge when it changes (see [auroFlow]). Null where nothing drives them.
+ */
+internal val LocalLightPulse = compositionLocalOf<Any?> { null }
+
+/** Marks an [AmbientLight] that has not seen a pulse key yet. */
+private object NoPulse
 
 @Composable
 internal fun rememberAmbientStage(): AmbientStage = remember { AmbientStage() }
@@ -699,10 +802,11 @@ internal fun AmbientBackdrop(stage: AmbientStage, color: Color, modifier: Modifi
 
 /**
  * Fills the element with resin, clipped to a rounded rectangle of [cornerRadius] (a pill when it
- * is larger than half the height), with a soft dark shadow under it. When [ambient] is given it
- * lights the screen behind it and its rim catches that light as it passes. The resin flows while
- * [moving] (by default, whenever it glows) and otherwise holds still. Lay content on top in
- * white. [bevel] is the width of the lit glass edge.
+ * is larger than half the height), with a soft dark shadow under it. When [ambient] is given the
+ * surface comes alive: light blooms out from its middle and settles on its rim, where a wedge of
+ * it travels round, with a halo on the screen behind. Each change of [pulse] while it is alive
+ * makes the wedge surge ahead. The resin flows while [moving] (by default, whenever it glows) and
+ * otherwise holds still. Lay content on top in white. [bevel] is the width of the lit glass edge.
  */
 @Composable
 internal fun Modifier.auroFlow(
@@ -715,8 +819,12 @@ internal fun Modifier.auroFlow(
     shadowAlpha: Float = .34f,
     shadowBlur: Dp = 28.dp,
     shadowOffset: Dp = 12.dp,
+    pulse: Any? = LocalLightPulse.current,
 ): Modifier {
-    val time = rememberResinTime(moving)
+    val light = remember { AmbientLight().apply { opaque = true } }
+    // The light finishes fading out before the resin goes still.
+    val fading by remember(light) { derivedStateOf { light.strength.value > .01f } }
+    val time = rememberResinTime(moving || fading)
     val shape = RoundedCornerShape(cornerRadius)
     val shadow = if (shadowAlpha > 0f) {
         Modifier.dropShadow(
@@ -724,9 +832,8 @@ internal fun Modifier.auroFlow(
             Shadow(radius = shadowBlur, color = shadowColor.copy(alpha = shadowAlpha), offset = DpOffset(0.dp, shadowOffset)),
         )
     } else Modifier
-    val light = remember { AmbientLight().apply { opaque = true } }
     return this
-        .ambientSource(light, palette.glow, ambient, cornerRadius, time, palette.speed * Tempo)
+        .ambientSource(light, palette.glow, ambient, cornerRadius, time, palette.speed, pulse)
         .then(shadow)
         .clip(shape)
         .drawWithCache {
@@ -738,12 +845,12 @@ internal fun Modifier.auroFlow(
                     setFloatUniform("density", density)
                 }
                 val brush = ShaderBrush(shader)
-                val speed = palette.speed * Tempo
+                val span = PositionSpan.toPx()
                 onDrawBehind {
                     val now = time()
                     shader.setFloatUniform("time", now)
-                    shader.setLightsAt(now * speed)
-                    // The rim only echoes light that is actually there.
+                    shader.setSweep(light, now, palette.speed, span)
+                    // The surface carries only light that is actually there.
                     shader.setFloatUniform("echo", RimEcho * light.strength.value.coerceAtMost(1f))
                     drawRect(brush)
                 }
@@ -768,10 +875,16 @@ internal fun Modifier.auroFlow(
  * desktop. Apply it before any clip.
  */
 @Composable
-internal fun Modifier.ambientLight(colors: GlowPalette, glow: AmbientGlow?, cornerRadius: Dp): Modifier {
-    val time = rememberResinTime(moving = glow != null)
+internal fun Modifier.ambientLight(
+    colors: GlowPalette,
+    glow: AmbientGlow?,
+    cornerRadius: Dp,
+    pulse: Any? = LocalLightPulse.current,
+): Modifier {
     val light = remember { AmbientLight() }
-    return ambientSource(light, colors, glow, cornerRadius, time, Auro.Violet.speed * Tempo)
+    val fading by remember(light) { derivedStateOf { light.strength.value > .01f } }
+    val time = rememberResinTime(moving = glow != null || fading)
+    return ambientSource(light, colors, glow, cornerRadius, time, Auro.Violet.speed, pulse)
 }
 
 /**
@@ -787,10 +900,12 @@ private fun Modifier.ambientSource(
     cornerRadius: Dp,
     time: () -> Float,
     speed: Float,
+    pulse: Any?,
 ): Modifier {
     val stage = LocalAmbientStage.current
     val target = glow?.intensity ?: 0f
     val staged = stage != null && glow?.inFront != true
+    val reduced = rememberReducedMotion()
     SideEffect {
         light.colors = colors
         light.cornerRadius = cornerRadius
@@ -802,9 +917,25 @@ private fun Modifier.ambientSource(
         if (!staged) light.attached = glow != null
     }
     if (staged && glow == null) return this
-    // Light arrives with some weight and leaves quickly, rather than switching.
     LaunchedEffect(target, staged) {
-        light.strength.animateTo(target, tween(if (target > 0f) 650 else 450))
+        if (target > 0f) {
+            if (reduced) light.reveal.snapTo(1f)
+            else {
+                // Light that had gone blooms again; light that is still there carries on.
+                if (light.strength.value < .25f) light.reveal.snapTo(0f)
+                launch { light.reveal.animateTo(1f, tween(BloomMillis, easing = FastOutSlowInEasing)) }
+            }
+            light.strength.animateTo(target, tween(ArriveMillis, easing = FastOutSlowInEasing))
+        } else light.strength.animateTo(0f, tween(FadeMillis, easing = FadeEasing))
+    }
+    // The work moved on: the wedge surges ahead, burning brighter, then settles. Quick changes
+    // keep it gliding a surge ahead rather than piling up into a spin.
+    LaunchedEffect(pulse) {
+        val previous = light.pulse
+        light.pulse = pulse
+        if (previous === NoPulse || previous == pulse || reduced || light.strength.targetValue <= 0f) return@LaunchedEffect
+        val surge = light.surge
+        surge.animateTo(maxOf(surge.targetValue, surge.value + SurgeTurn), tween(SurgeMillis, easing = SurgeEasing))
     }
     if (stage != null && staged) {
         DisposableEffect(stage, light) {

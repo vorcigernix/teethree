@@ -3,7 +3,6 @@ package com.example.teethree.ui
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,7 +32,7 @@ import com.example.teethree.data.ChatAttachment
 @Composable
 internal fun ComposerActions(
     enabled: Boolean,
-    onAttach: (Uri) -> Unit,
+    attach: AttachSources,
     onDictated: (String) -> Unit,
     modifier: Modifier = Modifier,
     onVoiceMode: (() -> Unit)? = null,
@@ -41,10 +40,6 @@ internal fun ComposerActions(
     trailingContent: @Composable RowScope.() -> Unit = {},
 ) {
     val context = LocalContext.current
-    val picker =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            uri?.let(onAttach)
-        }
     val speech =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result
             ->
@@ -55,8 +50,10 @@ internal fun ComposerActions(
                     ?.let(onDictated)
         }
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = enabled) {
-            Icon(Icons.Default.AttachFile, "Attach file or image", Modifier.size(20.dp))
+        AttachMenu(attach) { open ->
+            IconButton(onClick = open, enabled = enabled) {
+                Icon(Icons.Default.AttachFile, "Attach file or image", Modifier.size(20.dp))
+            }
         }
         middleContent()
         IconButton(

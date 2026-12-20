@@ -1,6 +1,7 @@
 package com.example.teethree.data
 
 import com.example.teethree.data.auth.CloudHttpException
+import com.example.teethree.data.auth.ConnectApprovalPendingException
 import com.example.teethree.data.auth.DirectEnvironmentVerifier
 import com.example.teethree.data.auth.EnvironmentAuthorization
 import com.example.teethree.data.auth.endpointUrl
@@ -81,6 +82,18 @@ class T3Repository(
     private var connectionJob: Job? = null
     @Volatile private var rpc: EffectRpcClient? = null
     private var threadSubscription: String? = null
+    /** The open thread's suggestion stream, on the session it was asked of. */
+    private var suggestionStream: SuggestionStream? = null
+    /**
+     * Where the shell stream left off. A reconnect to the same environment asks for what it
+     * missed since, instead of every thread again; the host sends a fresh snapshot when it can't.
+     */
+    private var shellSequence: Long? = null
+    /** Each thread's row as the host sent it, which its sparse patches apply to. */
+    private val shellRows = HashMap<String, JsonObject>()
+    /** Counts shell subscriptions, so one replaced mid-stream is ignored. */
+    private var shellStream = 0L
+    private var projectionThreadId: String? = null
     private var projection: ThreadProjection? = null
     private var historyReducer: ConversationHistoryReducer? = null
     @Volatile private var currentConnection: SavedConnection? = null
@@ -139,9 +152,23 @@ class T3Repository(
                 .add("client_device_type", "mobile")
                 .add("client_os", "Android")
                 .build()
+        // A host that renews key-bound sessions pairs this phone's key instead of handing out a
+        // token that runs out: the pairing then lasts as long as the phone keeps coming back.
+        val tokenUrl = "${target.first}/oauth/token"
+        val proof =
+            if (descriptor?.obj("capabilities")?.bool("accessTokenRenewal") == true)
+                authorization?.pairingProof(tokenUrl)
+            else null
+        val tokenType = if (proof != null) "DPoP" else "Bearer"
         val token =
-            executeJson(Request.Builder().url("${target.first}/oauth/token").post(body).build())
-        require(token.string("token_type") == "Bearer") {
+            executeJson(
+                Request.Builder()
+                    .url(tokenUrl)
+                    .post(body)
+                    .apply { proof?.let { header("DPoP", it) } }
+                    .build()
+            )
+        require(token.string("token_type") == tokenType) {
             "This environment requires an unsupported token type."
         }
         val accessToken = token.string("access_token")
@@ -161,6 +188,7 @@ class T3Repository(
             accessToken = accessToken,
             scopes = token.string("scope").split(Regex("\\s+")).filter(String::isNotEmpty).toSet(),
             expiresAt = System.currentTimeMillis() + lifetime.coerceAtMost(315_360_000L) * 1_000,
+            tokenType = tokenType,
             environmentId = environmentId,
             label = label,
         )
@@ -197,7 +225,11 @@ class T3Repository(
                 clearSupplementalThreadFamilies()
                 threadGeneration.incrementAndGet()
                 threadSubscription = null
+                suggestionStream = null
+                shellSequence = null
+                shellRows.clear()
                 projection = null
+                projectionThreadId = null
                 historyReducer = null
                 historyCursor = null
                 val previous = mutableState.value
@@ -215,6 +247,7 @@ class T3Repository(
                             else System.currentTimeMillis(),
                         reconnectAttempts = if (sameEnvironment) previous.reconnectAttempts else 0,
                         lastLiveAt = if (sameEnvironment) previous.lastLiveAt else cached?.savedAt,
+                        approvalCode = if (sameEnvironment) previous.approvalCode else null,
                     )
                 version
             }
@@ -226,6 +259,10 @@ class T3Repository(
                 var attempts: ConnectionRouteAttempts? = null
                 var transientInCycle = false
                 var failures = 0
+                // While the host has yet to approve this phone, ask again every few seconds, the
+                // way T3 Code's own apps do, instead of climbing the backoff ladder.
+                var awaitingApproval = false
+                var approvalWaits = 0
                 while (isActive && generation.get() == version) {
                     if (attempts == null) {
                         transientInCycle = false
@@ -262,7 +299,15 @@ class T3Repository(
                     try {
                         connection =
                             authorization?.prepare(connection, forceDirectVerification = true)
-                                ?: connection.also { directVerifier.verify(it, force = true) }
+                                ?: connection.also {
+                                    // Only the key that paired it can renew or sign for it.
+                                    if (it.cloudAccountId == null && it.tokenType != "Bearer")
+                                        throw EnvironmentHttpException(
+                                            401,
+                                            "Pair with this environment again.",
+                                        )
+                                    directVerifier.verify(it, force = true)
+                                }
                         if (generation.get() != version) break
                         canonical.set(
                             connection.copy(
@@ -369,6 +414,7 @@ class T3Repository(
                                             nextRetryAt = null,
                                             offlineSince = null,
                                             lastLiveAt = System.currentTimeMillis(),
+                                            approvalCode = null,
                                         )
                                     }
                                     true
@@ -438,9 +484,17 @@ class T3Repository(
                                     }
                                 }
                             else null
+                        val heldConfig = synchronized(threadLock) { state.value.serverConfig }
                         session.subscribe(
                             "subscribeServerConfig",
-                            buildJsonObject { put("usageLimitSources", true) },
+                            buildJsonObject {
+                                put("usageLimitSources", true)
+                                // Warnings when the machine runs short of memory, disk or CPU.
+                                put("hostPressure", true)
+                                // A reconnect that still holds the settings asks only whether
+                                // they changed; older hosts ignore it and send them all.
+                                heldConfig?.let { put("knownConfigDigest", serverConfigDigest(it)) }
+                            },
                         ) { event ->
                             synchronized(threadLock) {
                                 if (generation.get() == version && rpc === activeSession) {
@@ -485,15 +539,42 @@ class T3Repository(
                                 }
                             }
                         }
-                        session.subscribe("orchestration.subscribeShell", JsonObject(emptyMap())) {
-                            event ->
-                            synchronized(threadLock) {
-                                if (generation.get() == version && rpc === activeSession) {
-                                    applyShell(event)
-                                    if (event.string("kind") == "thread.removed")
-                                        archiveRefresh.trySend(Unit)
+                        // Resumes where the last socket left off. Should a patch name a thread this
+                        // phone lacks, the stream starts over from a full snapshot.
+                        fun openShell() {
+                            val stream = ++shellStream
+                            var subscription: String? = null
+                            subscription =
+                                activeSession.subscribe(
+                                    "orchestration.subscribeShell",
+                                    buildJsonObject {
+                                        shellSequence?.let { put("afterSequence", it) }
+                                        put("requestCompletionMarker", true)
+                                        put("acceptShellDeltas", true)
+                                    },
+                                ) { event ->
+                                    synchronized(threadLock) {
+                                        if (
+                                            generation.get() != version ||
+                                                rpc !== activeSession ||
+                                                shellStream != stream
+                                        )
+                                            return@synchronized
+                                        when (applyShell(event)) {
+                                            ShellChange.Applied -> Unit
+                                            ShellChange.ArchiveChanged ->
+                                                archiveRefresh.trySend(Unit)
+                                            ShellChange.NeedsSnapshot -> {
+                                                subscription?.let(activeSession::unsubscribe)
+                                                shellSequence = null
+                                                openShell()
+                                            }
+                                        }
+                                    }
                                 }
-                            }
+                        }
+                        synchronized(threadLock) {
+                            if (generation.get() == version && rpc === activeSession) openShell()
                         }
                         if (includeArchived) archiveRefresh.trySend(Unit)
                         routeWorker = launch {
@@ -580,6 +661,7 @@ class T3Repository(
                                 subscribeSelectedThread(activeSession, version)
                         }
                         failures = 0
+                        approvalWaits = 0
                         throw session.awaitClosed()
                     } catch (error: CancellationException) {
                         throw error
@@ -595,6 +677,7 @@ class T3Repository(
                                     error.status in setOf(401, 403, 404)) ||
                                 (error is EnvironmentHttpException && error.status in 400..499)
                         if (!blocked) transientInCycle = true
+                        awaitingApproval = error is ConnectApprovalPendingException
                         val terminal =
                             !moreRoutes && !switching.get() && blocked && !transientInCycle
                         synchronized(threadLock) {
@@ -616,6 +699,8 @@ class T3Repository(
                                                     ?: "Could not connect to the environment.",
                                         shellReady = false,
                                         threadLoading = !terminal && it.selectedThreadId != null,
+                                        approvalCode =
+                                            (error as? ConnectApprovalPendingException)?.code,
                                     )
                                 }
                         }
@@ -640,8 +725,14 @@ class T3Repository(
                     if (attempts?.hasMore == true) continue
                     attempts?.close()
                     attempts = null
-                    failures += 1
-                    val backoff = (1_000L shl failures.coerceAtMost(5)).coerceAtMost(30_000)
+                    val backoff =
+                        if (awaitingApproval && ++approvalWaits <= ApprovalFastRetries)
+                            ApprovalRetryMs
+                        else {
+                            failures += 1
+                            val ladder = (1_000L shl failures.coerceAtMost(5)).coerceAtMost(30_000)
+                            if (awaitingApproval) maxOf(ladder, ApprovalRetryMs) else ladder
+                        }
                     synchronized(threadLock) {
                         if (generation.get() == version)
                             mutableState.update {
@@ -680,7 +771,11 @@ class T3Repository(
             clearSupplementalThreadFamilies()
             threadGeneration.incrementAndGet()
             threadSubscription = null
+            suggestionStream = null
+            shellSequence = null
+            shellRows.clear()
             projection = null
+            projectionThreadId = null
             historyReducer = null
             historyCursor = null
             mutableState.value = RepositoryState()
@@ -694,6 +789,7 @@ class T3Repository(
             threadSubscription?.let { rpc?.unsubscribe(it) }
             threadSubscription = null
             projection = null
+            projectionThreadId = null
             historyReducer = null
             historyCursor = null
             mutableState.update {
@@ -721,6 +817,7 @@ class T3Repository(
                 )
             }
             rpc?.let { subscribeSelectedThread(it, generation.get()) }
+            followPromptSuggestion()
         }
 
     suspend fun sendMessage(
@@ -958,6 +1055,123 @@ class T3Repository(
         Unit
     }
 
+    /** Stores the value a secret card asks for, or declines it with null. */
+    suspend fun answerSecret(card: SecretCard, values: Map<String, String>?) {
+        callTool(
+            "secrets.answerRequest",
+            buildJsonObject {
+                put("threadId", card.threadId)
+                put("turnItemId", card.itemId)
+                put("answer", secretAnswer(card, values))
+            },
+            publishError = false,
+        )
+    }
+
+    /** Sends the report a feedback card shows, exactly as shown, or declines it. */
+    suspend fun answerFeedback(card: FeedbackCard, send: Boolean, includeConversation: Boolean) {
+        callTool(
+            "agentFeedback.answerRequest",
+            buildJsonObject {
+                put("threadId", card.threadId)
+                put("turnItemId", card.itemId)
+                put("answer", if (send) "send" else "decline")
+                if (send && includeConversation && card.canIncludeConversation)
+                    put("includeConversation", true)
+            },
+            publishError = false,
+        )
+    }
+
+    /** The machines a thread could move to, as its environment sees them. */
+    suspend fun handoffOptions(threadId: String): List<HandoffOption> =
+        parseHandoffOptions(
+            callTool(
+                    "threadHandoff.options",
+                    buildJsonObject { put("threadId", threadId) },
+                    publishError = false,
+                )
+                .jsonObject
+        )
+
+    /** Accepts a move card: moves its thread to [environmentId], into [projectId] when one is picked. */
+    suspend fun startHandoff(card: HandoffCard, environmentId: String, projectId: String?) {
+        callTool(
+            "threadHandoff.start",
+            buildJsonObject {
+                put("threadId", card.threadId)
+                put("environmentId", environmentId)
+                if (projectId != null) put("projectId", projectId)
+                put("turnItemId", card.itemId)
+            },
+            publishError = false,
+        )
+    }
+
+    /** Cancels a move still waiting on its turn, or clears one that failed. */
+    suspend fun cancelHandoff(threadId: String, handoffId: String) {
+        callTool(
+            "threadHandoff.cancel",
+            buildJsonObject {
+                put("threadId", threadId)
+                put("handoffId", handoffId)
+            },
+            publishError = false,
+        )
+    }
+
+    suspend fun declineHandoff(card: HandoffCard) {
+        callTool(
+            "threadHandoff.cancel",
+            buildJsonObject {
+                put("threadId", card.threadId)
+                put("turnItemId", card.itemId)
+            },
+            publishError = false,
+        )
+    }
+
+    /** Machines this environment is already linked to; empty when this connection may not see them. */
+    suspend fun linkedMachines(): List<LinkedMachine> {
+        if ("access:read" !in state.value.scopes) return emptyList()
+        return parseLinkedMachines(
+            callTool("peerLinks.list", JsonObject(emptyMap()), publishError = false).jsonObject
+        )
+    }
+
+    /**
+     * Answers a link card: with a machine already linked, with a new link from an address and a
+     * pairing code made there, or null to decline.
+     */
+    suspend fun answerLink(card: LinkCard, answer: LinkAnswer?) {
+        callTool(
+            "peerLinks.answerRequest",
+            buildJsonObject {
+                put("threadId", card.threadId)
+                put("turnItemId", card.itemId)
+                put(
+                    "answer",
+                    buildJsonObject {
+                        when (answer) {
+                            null -> put("type", "decline")
+                            is LinkAnswer.Existing -> {
+                                put("type", "use-existing")
+                                put("environmentId", answer.environmentId)
+                            }
+                            is LinkAnswer.New -> {
+                                put("type", "link")
+                                put("urls", JsonArray(listOf(JsonPrimitive(answer.url))))
+                                put("access", answer.access)
+                                put("pairingCode", answer.pairingCode)
+                            }
+                        }
+                    },
+                )
+            },
+            publishError = false,
+        )
+    }
+
     /** A bounded snapshot of any thread, without changing the open conversation or its subscription. */
     private suspend fun boundedProjection(session: EffectRpcClient, threadId: String): ThreadProjection {
         val snapshot = kotlinx.coroutines.CompletableDeferred<JsonObject>()
@@ -1007,7 +1221,7 @@ class T3Repository(
         answers: Map<String, List<String>>?,
         commandId: String,
     ): JsonObject = buildJsonObject {
-        require(request.canRespond)
+        require(request.canRespond && request.card == null)
         put("type", "runtime-request.respond")
         put("commandId", commandId)
         put("threadId", threadId)
@@ -1413,18 +1627,28 @@ class T3Repository(
     private fun subscribeSelectedThread(session: EffectRpcClient, version: Long) {
         val id = state.value.selectedThreadId ?: return
         val threadVersion = threadGeneration.incrementAndGet()
-        projection = null
-        historyReducer = null
-        historyCursor = null
-        mutableState.update {
-            it.copy(
-                threadLoading = true,
-                subagents = JsonArray(emptyList()),
-                runlessWork = false,
-                hasOlderMessages = false,
-                historyLoading = false,
-                history = null,
-            )
+        // A reconnect keeps the open conversation and asks only for what happened since; the
+        // host sends a fresh snapshot instead when it can't replay that far.
+        val resumeFrom = projection?.takeIf { projectionThreadId == id }?.resumeSequence
+        if (resumeFrom == null) {
+            projection = null
+            projectionThreadId = null
+            historyReducer = null
+            historyCursor = null
+            mutableState.update {
+                it.copy(
+                    threadLoading = true,
+                    subagents = JsonArray(emptyList()),
+                    runlessWork = false,
+                    hasOlderMessages = false,
+                    historyLoading = false,
+                    history = null,
+                )
+            }
+        } else {
+            // Whatever the last socket was still fetching for this conversation was dropped.
+            historyReducer?.recordsRequested = false
+            mutableState.update { it.copy(threadLoading = true, historyLoading = false) }
         }
         threadSubscription =
             session.subscribe(
@@ -1432,6 +1656,8 @@ class T3Repository(
                 buildJsonObject {
                     put("threadId", id)
                     put("acceptBoundedSnapshot", true)
+                    put("requestCompletionMarker", true)
+                    resumeFrom?.let { put("afterSequence", it) }
                 },
             ) { event ->
                 synchronized(threadLock) {
@@ -1458,6 +1684,7 @@ class T3Repository(
                             )
                         historyReducer = history
                         projection = detail
+                        projectionThreadId = id
                         historyCursor = event.nullableString("historyCursor")
                         val timeline = detail.timeline()
                         val requests = detail.pendingRequests()
@@ -1474,6 +1701,11 @@ class T3Repository(
                                 history = history.value(),
                             )
                         }
+                        requestRecords(id, version, threadVersion)
+                    } else if (event.string("kind") == "synchronized") {
+                        // Caught up: a resumed conversation is current without a new snapshot.
+                        if (projection == null) return@synchronized
+                        mutableState.update { it.copy(threadLoading = false) }
                         requestRecords(id, version, threadVersion)
                     } else if (event.string("kind") == "event") {
                         val detail = projection ?: return@synchronized
@@ -1494,6 +1726,62 @@ class T3Repository(
                         }
                     }
                 }
+            }
+        // A new session asks for the suggestion again.
+        followPromptSuggestion()
+    }
+
+    private class SuggestionStream(val session: EffectRpcClient, val threadId: String) {
+        var requestId: String? = null
+    }
+
+    /**
+     * Follows the open thread's suggested next prompt while its machine makes them, and stops
+     * when the thread, the session or the setting changes. Called with [threadLock] held.
+     */
+    private fun followPromptSuggestion() {
+        val session = rpc
+        val threadId =
+            state.value.selectedThreadId?.takeIf {
+                session != null && promptSuggestionsOn(state.value.serverConfig)
+            }
+        val current = suggestionStream
+        if (current != null && current.session === session && current.threadId == threadId) return
+        if (current == null && threadId == null) {
+            if (state.value.promptSuggestion != null)
+                mutableState.update { it.copy(promptSuggestion = null) }
+            return
+        }
+        current?.requestId?.let { current.session.unsubscribe(it) }
+        suggestionStream = null
+        mutableState.update { it.copy(promptSuggestion = null) }
+        if (session == null || threadId == null) return
+        val stream = SuggestionStream(session, threadId)
+        suggestionStream = stream
+        stream.requestId =
+            try {
+                session.subscribeValue(
+                    "orchestration.subscribePromptSuggestion",
+                    buildJsonObject { put("threadId", threadId) },
+                    // A stream that ends or fails takes only the suggestion with it. It stays
+                    // recorded, so it isn't asked for again until the thread or session changes.
+                    onError = {
+                        synchronized(threadLock) {
+                            if (suggestionStream === stream)
+                                mutableState.update { it.copy(promptSuggestion = null) }
+                        }
+                    },
+                ) { value ->
+                    synchronized(threadLock) {
+                        if (suggestionStream === stream && rpc === session)
+                            mutableState.update {
+                                it.copy(promptSuggestion = parsePromptSuggestion(threadId, value))
+                            }
+                    }
+                }
+            } catch (failure: Exception) {
+                // The session closed or is full; the next one asks again.
+                null
             }
     }
 
@@ -1535,9 +1823,23 @@ class T3Repository(
                 )
             }
         mutableState.update { it.copy(providers = providers, serverConfig = payload) }
+        // The setting can change while a thread is open.
+        followPromptSuggestion()
     }
 
-    private fun applyShell(event: JsonObject) {
+    /** What a shell item asks of the stream it came on. */
+    private enum class ShellChange {
+        Applied,
+        /** The archive moved: ask for it again. */
+        ArchiveChanged,
+        /** A patch named a thread this phone lacks: start over from a full snapshot. */
+        NeedsSnapshot,
+    }
+
+    private fun applyShell(event: JsonObject): ShellChange {
+        val sequence = event.long("sequence", -1)
+        // A replay may overlap what came before it; anything at or before the cursor is old news.
+        if (sequence >= 0 && shellSequence?.let { sequence <= it } == true) return ShellChange.Applied
         when (event.string("kind")) {
             "snapshot" -> {
                 val snapshot = event.obj("snapshot")
@@ -1568,8 +1870,14 @@ class T3Repository(
                                 }
                         )
                     }
-                    return
+                    return ShellChange.Applied
                 }
+                shellRows.clear()
+                for (raw in snapshot.array("threads")) {
+                    val row = raw as? JsonObject ?: continue
+                    shellRows[row.string("id")] = row
+                }
+                shellSequence = snapshot.long("snapshotSequence", -1).takeIf { it >= 0 }
                 val projects = snapshot.array("projects").map { parseProject(it.jsonObject) }
                 val active = snapshot.array("threads").map { parseThread(it.jsonObject, false) }
                 val archived =
@@ -1592,6 +1900,13 @@ class T3Repository(
                     )
                 }
             }
+            // The replay caught up (or the snapshot landed): the list is current again.
+            "synchronized" -> {
+                advanceShell(event.long("throughSequence", -1))
+                if (!state.value.shellReady) mutableState.update { it.copy(shellReady = true) }
+            }
+            "snapshot-required" -> return ShellChange.NeedsSnapshot
+            "cursor" -> advanceShell(sequence)
             "project.updated" -> {
                 val project = parseProject(event.obj("project"))
                 mutableState.update {
@@ -1599,29 +1914,47 @@ class T3Repository(
                         projects = it.projects.filterNot { item -> item.id == project.id } + project
                     )
                 }
+                advanceShell(sequence)
             }
-            "project.removed" ->
+            "project.removed" -> {
                 mutableState.update {
                     it.copy(
                         projects =
                             it.projects.filterNot { item -> item.id == event.string("projectId") }
                     )
                 }
+                advanceShell(sequence)
+            }
             "thread.updated" -> {
-                val thread = parseThread(event.obj("thread"), event.string("location") == "archive")
-                authoritativeThreadIds = authoritativeThreadIds + thread.id
-                if (thread.id in supplementalFamilyThreads)
-                    supplementalFamilyThreads[thread.id] = thread
-                mutableState.update {
-                    it.copy(
-                        threads = it.threads.filterNot { item -> item.id == thread.id } + thread
-                    )
+                val archived = event.string("location") == "archive"
+                val row = event.obj("thread")
+                if (archived) shellRows.remove(row.string("id")) else shellRows[row.string("id")] = row
+                putShellThread(parseThread(row, archived))
+                advanceShell(sequence)
+            }
+            "thread.patched" -> {
+                val id = event.string("threadId")
+                val archived = event.string("location") == "archive"
+                val previous = shellRows[id]
+                if (previous == null) {
+                    if (!archived) return ShellChange.NeedsSnapshot
+                    // Archived on the host: the archive brings it back with the rest of its row.
+                    mutableState.update {
+                        it.copy(threads = it.threads.filterNot { item -> item.id == id && !item.archived })
+                    }
+                    advanceShell(sequence)
+                    return ShellChange.ArchiveChanged
                 }
+                val row = patchedShellRow(previous, event.obj("patch"))
+                if (archived) shellRows.remove(id) else shellRows[id] = row
+                putShellThread(parseThread(row, archived))
+                advanceShell(sequence)
             }
             "thread.removed" -> {
                 val id = event.string("threadId")
                 supplementalFamilyThreads.remove(id)
                 authoritativeThreadIds = authoritativeThreadIds - id
+                shellRows.remove(id)
                 val archived = event.string("location") == "archive"
                 mutableState.update {
                     it.copy(
@@ -1631,8 +1964,23 @@ class T3Repository(
                             }
                     )
                 }
+                advanceShell(sequence)
+                return ShellChange.ArchiveChanged
             }
         }
+        return ShellChange.Applied
+    }
+
+    private fun putShellThread(thread: T3Thread) {
+        authoritativeThreadIds = authoritativeThreadIds + thread.id
+        if (thread.id in supplementalFamilyThreads) supplementalFamilyThreads[thread.id] = thread
+        mutableState.update {
+            it.copy(threads = it.threads.filterNot { item -> item.id == thread.id } + thread)
+        }
+    }
+
+    private fun advanceShell(sequence: Long) {
+        if (sequence >= 0 && (shellSequence ?: -1) < sequence) shellSequence = sequence
     }
 
     private suspend fun <T> operation(publishError: Boolean = true, action: suspend () -> T): T {
@@ -1731,6 +2079,10 @@ class T3Repository(
 
 internal class EnvironmentHttpException(val status: Int, message: String) : IOException(message)
 
+/** How often to ask again while the host has yet to approve this phone, and for how many tries (10 minutes). */
+private const val ApprovalRetryMs = 4_000L
+private const val ApprovalFastRetries = 150
+
 class ConnectionAccessDeniedException(message: String) : IOException(message)
 
 class ThreadLaunchPartialFailure(
@@ -1769,6 +2121,10 @@ internal fun parseProject(value: JsonObject) =
         value.string("updatedAt"),
         value.obj("repositoryIdentity").nullableString("name"),
     )
+
+/** A sparse `thread.patched` delta on the row it changes: each key it names takes the new value. */
+internal fun patchedShellRow(row: JsonObject, patch: JsonObject): JsonObject =
+    JsonObject(row + patch.filterKeys { it != "id" })
 
 internal fun parseThread(value: JsonObject, archived: Boolean): T3Thread {
     val model = value.obj("modelSelection")
@@ -1811,6 +2167,23 @@ internal fun parseThread(value: JsonObject, archived: Boolean): T3Thread {
         value.long("runningSubagentCount").toInt().coerceAtLeast(0),
         childAwaitsUser(value, pendingRequest),
         pendingRequest?.nullableString("createdAt"),
+        handoff = parseHandoff(value["handoff"] as? JsonObject),
+        group = parseThreadGroup(value["group"] as? JsonObject),
+        latestRunStartedAt = value.nullableString("latestRunStartedAt"),
+    )
+}
+
+private fun parseHandoff(value: JsonObject?): ThreadHandoff? {
+    value ?: return null
+    val state = value.string("state").takeIf { it in setOf("pending", "departing", "departed", "failed") }
+        ?: return null
+    return ThreadHandoff(
+        state = state,
+        handoffId = value.string("handoffId"),
+        environmentId = value.string("environmentId"),
+        label = value.string("label").ifBlank { "another machine" },
+        threadId = value.nullableString("threadId"),
+        lastError = value.nullableString("lastError"),
     )
 }
 
@@ -2016,6 +2389,12 @@ internal fun requiredToolScopes(method: String, payload: JsonObject): Set<String
             "terminal.observe",
             "subscribeTerminalMetadata" -> "terminal:read"
             "orchestration.dispatchCommand" -> "orchestration:operate"
+            "secrets.answerRequest",
+            "agentFeedback.answerRequest",
+            "threadHandoff.start",
+            "threadHandoff.cancel" -> "orchestration:operate"
+            "threadHandoff.options" -> "orchestration:read"
+            "peerLinks.answerRequest" -> "access:write"
             "provider.install.subscribe" -> "orchestration:read"
             "provider.install.start",
             "provider.install.cancel",

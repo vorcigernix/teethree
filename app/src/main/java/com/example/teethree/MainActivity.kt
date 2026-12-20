@@ -9,6 +9,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.example.teethree.awareness.hostedThreadLink
 import com.example.teethree.ui.T3App
 
 class MainActivity : ComponentActivity() {
@@ -42,6 +43,18 @@ class MainActivity : ComponentActivity() {
 
     private fun stageShare(intent: Intent) {
         if (intent.action !in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) return
+        // A thread link shared on its own opens the thread rather than starting a draft with it.
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+        if (
+            intent.action == Intent.ACTION_SEND &&
+                !intent.hasExtra(Intent.EXTRA_STREAM) &&
+                text != null &&
+                hostedThreadLink(text) != null
+        ) {
+            incomingLink = text
+            setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
+            return
+        }
         model.stageIncomingShare(intent)
         setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
     }

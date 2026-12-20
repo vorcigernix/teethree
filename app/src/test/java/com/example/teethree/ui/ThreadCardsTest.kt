@@ -256,4 +256,30 @@ class ThreadCardsTest {
         assertNull(steps[5])
         assertEquals(ActivityStep("r3", first = true, count = 1, working = 0, failed = 0), steps[6])
     }
+
+    @Test
+    fun onlyAFinishedRunsLastReplyCanBeCopiedOrShared() {
+        val timeline =
+            listOf(
+                item("u1", "user", "Add a clamp helper").inRun("r1"),
+                item("a0", "assistant", "Let me read the file first.").inRun("r1"),
+                change("e1", "a.kt").inRun("r1"),
+                item("a1", "assistant", "Handed the tests off.").inRun("r1"),
+                checkpoint("cp1", ChangedFile("a.kt", 3, 0)).inRun("r1"),
+                item("n", "notification", "Subagents finished").inRun("r2"),
+                item("a2", "assistant", "All done.").inRun("r2"),
+                item("u2", "user", "Thanks").inRun("r3"),
+                item("a3", "assistant", "Checking the docs too.").inRun("r3"),
+            )
+        // An interim comment is not the answer; each run's last reply is.
+        assertEquals(setOf("a1", "a2", "a3"), turnExtras(timeline).replies)
+        // While the newest run goes on, its latest reply may still be an interim comment.
+        assertEquals(setOf("a1", "a2"), turnExtras(timeline, running = true).replies)
+        val streaming = timeline.dropLast(1) + item("a3", "assistant", "Check").copy(streaming = true)
+        assertEquals(setOf("a1", "a2"), turnExtras(streaming).replies)
+        val long = "x".repeat(100_001)
+        assertEquals(100_000, shareableReply(long).length)
+        assertTrue(shareableReply(long).endsWith("…"))
+        assertEquals("short", shareableReply("short"))
+    }
 }

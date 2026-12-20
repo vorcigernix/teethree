@@ -69,6 +69,19 @@ class ThreadControls(private val repository: T3Repository) {
         dispatch(threadId, "thread.unsnooze") { put("reason", "user") }
 
     suspend fun delete(threadId: String) = dispatch(threadId, "thread.delete")
+
+    /** Rewinds the visit to just before the latest run ended, so the chat reads as unread. */
+    suspend fun markUnread(threadId: String) = dispatch(threadId, "thread.mark-unread")
+
+    /**
+     * Joins [group], or leaves the thread's group with null. Names the group the thread is in,
+     * so a move made meanwhile on another device is refused rather than undone.
+     */
+    suspend fun setGroup(thread: T3Thread, group: ThreadGroup?) =
+        dispatch(thread.id, "thread.group.set") {
+            put("group", group.wire())
+            put("expectedGroup", thread.group.wire())
+        }
 }
 
 internal fun messageDispatchMode(

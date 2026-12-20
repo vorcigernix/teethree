@@ -47,6 +47,9 @@ internal suspend fun OkHttpClient.cloudJson(request: Request): JsonElement =
                                                 "missing_bearer",
                                             )
                                     }
+                                        ?: fields?.optionalString("code")?.takeIf {
+                                            it == ConnectApprovalPending
+                                        }
                                 val proofReason =
                                     fields?.optionalString("dpopFailureReason")?.takeIf { reason ->
                                         reason in

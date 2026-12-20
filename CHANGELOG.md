@@ -5,6 +5,17 @@ What changed in each version of Teethree, newest first. APKs are on the
 
 ## Unreleased
 
+### Light
+
+- Live surfaces light up more calmly. When something starts, light blooms out from the middle
+  of its card and settles on the glass rim, where a single wedge of light glides round the
+  edge. Before, three lights circled each card and threw large clouds of colour across the
+  screen; the halo behind a card is now shorter and softer.
+- The light follows the work. It surges ahead each time the agent moves on to a new step or
+  starts or finishes a reply, brightens with your voice while you talk, and rolls round a
+  running chat's card as you scroll. When the action ends it fades out over about a second
+  instead of switching off.
+
 ### Voice
 
 - Tap to talk waits for you to finish. A sentence that sounds finished sends after about two
@@ -12,6 +23,68 @@ What changed in each version of Teethree, newest first. APKs are on the
   the next word. Before, it sent at the first breath. Hands-free listens the same way.
 - Scrolling no longer makes the voice dock shrink and grow. It fades to see-through while the
   list moves and comes back once you stop.
+
+### Connecting
+
+- A machine that has to approve new devices no longer locks you out. Teethree shows the code
+  to approve, with a button that copies the approval command. It keeps trying for about ten
+  minutes and connects as soon as you approve. Before, pairing just failed.
+- Pairing links from recent desktops renew themselves. The pairing is tied to a key kept on
+  this phone and is refreshed before it runs out. It lasts as long as you keep using it; the
+  desktop ends pairings that go unused for 30 days. Older desktops pair as before.
+- Reconnecting costs less. After a dropped connection Teethree asks only for what changed
+  since it last heard: in the chat list, in the open conversation and in the desktop's
+  settings. Before, it loaded all of them again.
+
+### Requests
+
+- Requests that needed the desktop can be answered here: entering a secret, giving feedback,
+  linking a machine and moving a conversation to another machine.
+- A conversation that moved to another machine says so at the top and can no longer be
+  written to here.
+
+### Conversations
+
+- You can pick several chats at once. Long-press a chat, or choose **Select chats** in the ⋯
+  menu. You can then settle, snooze or wake, pin, mark unread, archive or delete them in one
+  go. Settling and archiving can be undone from the snackbar; deleting asks first. Only chats
+  on the machine you're connected to can be picked.
+- Thread groups, on machines that have them turned on (Settings → Threads → Thread groups).
+  Chats in a group list together under its name in Earlier, in Settled and in search results,
+  across projects. Tap a group's heading to fold it away; groups of settled or snoozed chats
+  start folded. Add chats to a group from the selection menu or from a conversation's
+  settings. The heading's menu renames a group or ungroups it.
+- The attach button can take a photo. **Take photo** opens your camera app; the photo is sent
+  at most 2000 px on a side and without the place it was taken, and isn't kept on the phone.
+  Images you pick are shrunk to the same size when they're bigger, as the desktop does,
+  because Claude turns away large images once a conversation holds many.
+- Thread links copied from T3 Code (`https://app.t3.codes/threads/…`) open the chat here,
+  whether you tap one or share it to Teethree. Android sends them to your browser until you
+  allow it: Settings → **Open T3 Code links** takes you there. A link that carries a prompt
+  puts it in the chat's draft for you to read; nothing is sent. If the draft already says
+  something else, Teethree asks before replacing it. Hidden characters are taken out of the
+  prompt, and you're warned when there were any.
+- When the agent finishes, the empty message box can show what you'd probably ask next, on
+  machines with **Suggest next prompt** turned on (Settings → Threads, here or on the desktop).
+  Type a space (or Tab on a keyboard) or tap **Space to use** to put it in the box; in the
+  voice dock, tap it. You can edit it before you send. It goes away once you send anything
+  else.
+- The last reply of each finished run has Copy and Share buttons, so you can send the agent's
+  answer to another app.
+- You can snooze a chat indefinitely, as on the desktop, and one snoozed that way reads
+  "Snoozed until you wake it". Before, it showed the date 9999-12-31. Other snoozes say when
+  they wake in words, such as "tomorrow 09:00", instead of a raw timestamp.
+
+### Notifications and usage
+
+- New setting: **Only when a thread needs you**. Approvals, questions and failures still
+  notify you; finished turns stay quiet.
+- When a connected machine runs short of memory or disk space, or its CPU or disk can't keep
+  up, a notice at the top of the chat list says so. Tap it to see which agents use the most
+  and open their chats. You can hide it until the problem clears, for an hour, or until
+  tomorrow.
+- A usage source that reports its own quota accounts shows them and their limits. Before, it
+  said "No accounts reported".
 
 ## 1.1 (13 December 2026)
 

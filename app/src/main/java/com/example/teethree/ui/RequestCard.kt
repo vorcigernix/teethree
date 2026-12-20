@@ -5,6 +5,7 @@ import com.example.teethree.ui.adaptive.AdaptiveAlertDialog as AlertDialog
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -74,6 +75,10 @@ internal fun RequestCard(
     /** Starts a spoken answer ("allow", "no", or a reply). Shown as a mic beside the choices. */
     onVoiceReply: (() -> Unit)? = null,
 ) {
+    request.card?.let { card ->
+        AgentRequestCard(card, enabled, onAnswerFocus)
+        return
+    }
     var alwaysAllow by remember(request.id) { mutableStateOf(false) }
     var confirmation by remember(request) { mutableStateOf<ApprovalOption?>(null) }
     // An answered card leaves while its field may still hold focus; bring the dock back.
@@ -87,23 +92,8 @@ internal fun RequestCard(
                 }
             )
         }
-    // The request carries the ongoing action, so it is rose resin with white type. Everything
-    // inside reads the theme, so swap in white-on-resin colours rather than styling each control.
-    val onResin = resinColorScheme()
     val accent = Color.White
-    MaterialTheme(colorScheme = onResin) {
-    CompositionLocalProvider(LocalContentColor provides Color.White) {
-        Column(
-            Modifier.fillMaxWidth()
-                .auroFlow(
-                    Auro.Rose, cornerRadius = 36.dp, bevel = 20.dp,
-                    ambient = AmbientGlow(.85f, reachX = 98.dp, reachY = 116.dp),
-                    shadowAlpha = .4f, shadowBlur = 32.dp, shadowOffset = 14.dp,
-                )
-                .border(1.dp, Color(0x34FF7BA8), RoundedCornerShape(36.dp))
-                .padding(start = 22.dp, end = 18.dp, top = 18.dp, bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+    RequestResin {
             val question = request.questions.isNotEmpty()
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(
@@ -346,8 +336,6 @@ internal fun RequestCard(
                     }
                 }
             }
-        }
-    }
     }
     confirmation?.let { option ->
         AlertDialog(
@@ -367,6 +355,31 @@ internal fun RequestCard(
             },
             dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Cancel") } },
         )
+    }
+}
+
+/**
+ * The frame every request sits in. The request carries the ongoing action, so it is rose resin
+ * with white type. Everything inside reads the theme, so it swaps in white-on-resin colours rather
+ * than styling each control.
+ */
+@Composable
+internal fun RequestResin(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    MaterialTheme(colorScheme = resinColorScheme()) {
+        CompositionLocalProvider(LocalContentColor provides Color.White) {
+            Column(
+                modifier.fillMaxWidth()
+                    .auroFlow(
+                        Auro.Rose, cornerRadius = 36.dp, bevel = 20.dp,
+                        ambient = AmbientGlow(.85f, reachX = 98.dp, reachY = 116.dp),
+                        shadowAlpha = .4f, shadowBlur = 32.dp, shadowOffset = 14.dp,
+                    )
+                    .border(1.dp, Color(0x34FF7BA8), RoundedCornerShape(36.dp))
+                    .padding(start = 22.dp, end = 18.dp, top = 18.dp, bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                content = content,
+            )
+        }
     }
 }
 

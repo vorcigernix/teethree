@@ -540,6 +540,221 @@ class ConnectionAuthTest {
         Unit
     }
 
+    @Test
+    fun verificationCodesMatchTheOnesTheHostShows() {
+        // Computed with T3 Code's own connectDeviceVerificationCode.
+        assertEquals("FMVD-ER3W", connectDeviceVerificationCode("NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"))
+        assertEquals("2222-2222", connectDeviceVerificationCode("AAAAAAAA"))
+        assertEquals("YZYZ-MMMM", connectDeviceVerificationCode("-_-_zzzz9"))
+        assertEquals("NPQR-STUV", connectDeviceVerificationCode("0123456789"))
+        assertEquals("UVW-", connectDeviceVerificationCode("abc"))
+    }
+
+    @Test
+    fun aHostThatApprovesNewDevicesAsksThisPhoneToWaitWithItsCode() = runBlocking {
+        fixture().use { fixture ->
+            fixture.server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        when (request.path) {
+                            "/v1/client/dpop-token" ->
+                                tokenResponse("relay-token", "environment:connect")
+                            "/v1/environments/environment/connect" ->
+                                MockResponse()
+                                    .setBody(
+                                        """{"environmentId":"environment","endpoint":{"httpBaseUrl":"${fixture.base}","wsBaseUrl":"${fixture.base.replaceFirst("https", "wss")}/ws","providerKind":"t3_relay"},"credential":"private-bootstrap","expiresAt":"2099-01-01T00:00:00Z"}"""
+                                    )
+                            "/.well-known/t3/environment" ->
+                                MockResponse()
+                                    .setBody("""{"environmentId":"environment","label":"Studio Mac"}""")
+                            "/oauth/token" ->
+                                MockResponse()
+                                    .setResponseCode(403)
+                                    .setBody(
+                                        """{"_tag":"EnvironmentConnectApprovalPendingError","code":"connect_approval_pending","traceId":"trace"}"""
+                                    )
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                }
+            val relay = fixture.relay(FakeAccount())
+            val auth = EnvironmentAuthorization(relay)
+            val saved =
+                SavedConnection(
+                    "cloud",
+                    fixture.base,
+                    "",
+                    emptySet(),
+                    0,
+                    tokenType = "DPoP",
+                    environmentId = "environment",
+                    cloudAccountId = "account",
+                )
+            val pending = assertFailsWith<ConnectApprovalPendingException> { auth.prepare(saved) }
+            assertEquals("Studio Mac", pending.host)
+            assertEquals(connectDeviceVerificationCode(relay.signer.thumbprint), pending.code)
+            assertTrue(pending.message!!.contains(pending.code))
+        }
+    }
+
+    @Test
+    fun aHostThatRenewsSessionsPairsThisPhonesKeyAndOthersGetAPlainToken() = runBlocking {
+        fixture().use { fixture ->
+            val renews = java.util.concurrent.atomic.AtomicBoolean(true)
+            val tokens = Collections.synchronizedList(mutableListOf<RecordedRequest>())
+            fixture.server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        when (request.path) {
+                            "/.well-known/t3/environment" ->
+                                MockResponse()
+                                    .setBody(
+                                        """{"environmentId":"environment","label":"Studio","capabilities":{"accessTokenRenewal":${renews.get()}}}"""
+                                    )
+                            "/oauth/token" -> {
+                                tokens += request
+                                val keyed = request.getHeader("DPoP") != null
+                                MockResponse()
+                                    .setBody(
+                                        """{"access_token":"paired","token_type":"${if (keyed) "DPoP" else "Bearer"}","expires_in":3600,"scope":"orchestration:read"}"""
+                                    )
+                            }
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                }
+            val relay = fixture.relay(FakeAccount())
+            val repository =
+                com.example.teethree.data.T3Repository(
+                    fixture.scope,
+                    client = fixture.http,
+                    authorization = EnvironmentAuthorization(relay),
+                )
+            val keyed = repository.pair(fixture.base, "pairing-code")
+            assertEquals("DPoP", keyed.tokenType)
+            assertEquals("paired", keyed.accessToken)
+            assertEquals(setOf("orchestration:read"), keyed.scopes)
+            val exchange = tokens.single()
+            val form = exchange.body.readUtf8()
+            assertTrue(form.contains("subject_token=pairing-code"))
+            assertTrue(form.contains("environment-bootstrap"))
+            val proof = decode(exchange.getHeader("DPoP")!!.split('.')[1])
+            assertEquals("POST", proof.requiredString("htm"))
+            assertEquals("${fixture.base}/oauth/token", proof.requiredString("htu"))
+            assertFalse("A pairing proof carries no token yet.", proof.containsKey("ath"))
+            val key = decode(exchange.getHeader("DPoP")!!.split('.')[0]).getValue("jwk").jsonObject
+            assertEquals(relay.signer.thumbprint, sha256Base64Url(key.toString()))
+
+            renews.set(false)
+            tokens.clear()
+            val plain = repository.pair(fixture.base, "another-code")
+            assertEquals("Bearer", plain.tokenType)
+            assertNull(tokens.single().getHeader("DPoP"))
+        }
+    }
+
+    @Test
+    fun aDirectPairingRenewsItselfNearTheEndAndShares() = runBlocking {
+        fixture().use { fixture ->
+            val renewals = Collections.synchronizedList(mutableListOf<RecordedRequest>())
+            val issued = AtomicInteger()
+            fixture.server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        when (request.path) {
+                            "/.well-known/t3/environment" ->
+                                MockResponse()
+                                    .setBody("""{"environmentId":"environment","label":"Studio"}""")
+                            "/oauth/token" -> {
+                                renewals += request
+                                val form = request.body.clone().readUtf8()
+                                if (form.contains("subject_token=ended"))
+                                    MockResponse()
+                                        .setResponseCode(401)
+                                        .setBody(
+                                            """{"_tag":"EnvironmentAuthInvalidError","reason":"invalid_credential"}"""
+                                        )
+                                else if (form.contains("subject_token=skewed"))
+                                    MockResponse()
+                                        .setResponseCode(401)
+                                        .setBody(
+                                            """{"_tag":"EnvironmentAuthInvalidError","reason":"invalid_credential","dpopFailureReason":"time_window"}"""
+                                        )
+                                else
+                                    MockResponse()
+                                        .setBody(
+                                            """{"access_token":"renewed-${issued.incrementAndGet()}","token_type":"DPoP","expires_in":3600,"scope":"orchestration:read orchestration:operate"}"""
+                                        )
+                            }
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                }
+            var clock = 0L
+            val auth = EnvironmentAuthorization(fixture.relay(FakeAccount()), now = { clock })
+            val saved =
+                SavedConnection(
+                    "direct",
+                    fixture.base,
+                    "paired",
+                    setOf("orchestration:read"),
+                    3_600_000,
+                    tokenType = "DPoP",
+                    environmentId = "environment",
+                    label = "Studio",
+                )
+            assertEquals(saved, auth.prepare(saved))
+            assertTrue("A fresh token is used as it is.", renewals.isEmpty())
+
+            clock = 3_540_000
+            val renewed = auth.prepare(saved)
+            assertEquals("renewed-1", renewed.accessToken)
+            assertEquals(clock + 3_600_000, renewed.expiresAt)
+            assertEquals(setOf("orchestration:read", "orchestration:operate"), renewed.scopes)
+            assertEquals(saved.copy(accessToken = "renewed-1", expiresAt = renewed.expiresAt, scopes = renewed.scopes), renewed)
+            val exchange = renewals.single()
+            val form = exchange.body.readUtf8()
+            assertTrue(form.contains("subject_token=paired"))
+            assertTrue(form.contains("subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token"))
+            assertFalse("Renewal asks for no scope of its own.", form.contains("scope="))
+            assertFalse(form.contains("client_label"))
+            val proof = decode(exchange.getHeader("DPoP")!!.split('.')[1])
+            assertEquals("${fixture.base}/oauth/token", proof.requiredString("htu"))
+
+            // The saved pairing and the renewed copy both lead to the newest token.
+            assertEquals("renewed-1", auth.prepare(saved).accessToken)
+            assertEquals("renewed-1", auth.prepare(renewed).accessToken)
+            assertEquals(1, renewals.size)
+            val url = fixture.base + "/api/auth/session"
+            val signed = auth.authorize(saved, Request.Builder().url(url).build())
+            assertEquals("DPoP renewed-1", signed.header("Authorization"))
+            assertEquals(sha256Base64Url("renewed-1"), decode(signed.header("DPoP")!!.split('.')[1]).requiredString("ath"))
+
+            // An hour on, the renewed token renews from wherever it is asked.
+            clock += 3_550_000
+            assertEquals("renewed-2", auth.prepare(renewed).accessToken)
+            assertEquals("renewed-2", auth.prepare(saved).accessToken)
+            assertEquals(2, renewals.size)
+
+            // Pairing again starts over instead of reusing the old session's token.
+            val repaired = saved.copy(accessToken = "repaired", expiresAt = clock + 3_600_000)
+            assertEquals("repaired", auth.prepare(repaired).accessToken)
+
+            val ended =
+                assertFailsWith<com.example.teethree.data.EnvironmentHttpException> {
+                    auth.prepare(saved.copy(id = "ended", accessToken = "ended", expiresAt = 0))
+                }
+            assertEquals(401, ended.status)
+            assertTrue(ended.message!!.contains("Pair"))
+            val skewed =
+                assertFailsWith<IOException> {
+                    auth.prepare(saved.copy(id = "skewed", accessToken = "skewed", expiresAt = 0))
+                }
+            assertFalse(
+                "A clock that's off is worth retrying, not pairing again.",
+                skewed is com.example.teethree.data.EnvironmentHttpException,
+            )
+            assertTrue(skewed.message!!.contains("clock"))
+        }
+    }
+
     private class FakeAccount : CloudSessionSource {
         val mutable =
             MutableStateFlow(CloudAccountState(true, true, CloudIdentity("account", "session")))

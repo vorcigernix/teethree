@@ -49,6 +49,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldLayout
@@ -68,6 +69,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
@@ -82,6 +84,7 @@ import com.example.teethree.AppAction
 import com.example.teethree.AppViewModel
 import com.example.teethree.awareness.AgentNotifications
 import com.example.teethree.awareness.AwarenessRoute
+import com.example.teethree.awareness.HostedAppHost
 import com.example.teethree.awareness.parseAwarenessRoute
 import com.example.teethree.data.ChatAttachment
 import com.example.teethree.data.ComposerContextSelection
@@ -92,6 +95,9 @@ import com.example.teethree.data.SavedConnection
 import com.example.teethree.data.ThreadSearchJump
 import com.example.teethree.data.WorkspaceThreadRef
 import com.example.teethree.data.attentionQueue
+import com.example.teethree.data.linkedPromptNotice
+import com.example.teethree.data.offeredPromptSuggestion
+import com.example.teethree.ui.adaptive.AdaptiveAlertDialog as AlertDialog
 import com.example.teethree.ui.adaptive.ConversationPaneScaffold
 import com.example.teethree.ui.adaptive.FoldSafeContent
 import kotlinx.coroutines.launch
@@ -292,10 +298,13 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                 incomingLink == "teethree://inbox" -> supervise(SupervisionCommand.Inbox)
                 incomingLink == "teethree://new-task" -> startNewTask()
                 route is AwarenessRoute.Thread -> {
-                    model.openNotification(route)
+                    if (incomingLink.startsWith("https:")) model.openThreadLink(route)
+                    else model.openNotification(route)
                     screen = AppRoute.Workspace
                 }
                 route is AwarenessRoute.Usage -> screen = AppRoute.Usage
+                // A T3 Code link that names no thread isn't a pairing link either.
+                incomingLink.startsWith("https://$HostedAppHost/") -> model.reportUnreadableLink()
                 model.handleSignInLink(incomingLink) -> screen = AppRoute.Cloud
                 else -> startPairing(incomingLink)
             }
@@ -324,6 +333,22 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
             snackbar.showSnackbar(it)
             model.clearError()
         }
+    }
+    app.linkedPrompt?.let { offer ->
+        AlertDialog(
+            onDismissRequest = { model.settleLinkedPrompt(replace = false) },
+            title = { Text(if (offer.ask) "Linked prompt ready. Replace draft?" else "Prompt from a link") },
+            text = { Text(linkedPromptNotice(offer.prompt)) },
+            confirmButton = {
+                TextButton(onClick = { model.settleLinkedPrompt(replace = offer.ask) }) {
+                    Text(if (offer.ask) "Replace" else "OK")
+                }
+            },
+            dismissButton =
+                if (offer.ask) ({ TextButton(onClick = { model.settleLinkedPrompt(replace = false) }) { Text("Keep mine") } })
+                else null,
+            modifier = Modifier.testTag("linked-prompt"),
+        )
     }
     LaunchedEffect(app.actionCompletion) {
         val completion = app.actionCompletion ?: return@LaunchedEffect
@@ -373,6 +398,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                 offlineSince = repository.offlineSince,
                 lastLiveAt = repository.lastLiveAt,
                 nextRetryAt = repository.nextRetryAt,
+                approvalCode = repository.approvalCode,
                 syncing = repository.connectionStatus == ConnectionStatus.Connected &&
                     !repository.shellReady,
                 queued =
@@ -413,8 +439,10 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                 screen == AppRoute.Workspace &&
                 app.preferences.composerInput != "keyboard"
         }
+    val agentCardActions = remember(model) { RepositoryAgentCardActions(model.repository) }
     T3Theme(app.theme, appearance = app.preferences.appearance) {
       CompositionLocalProvider(
+          LocalAgentCardActions provides agentCardActions,
           LocalComposerInputMode provides composerInputMode,
           LocalSupervision provides ::supervise,
           LocalProjectCommand provides { name ->
@@ -1078,6 +1106,26 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                             if (ref.connectionId == app.activeConnectionId)
                                                                 model.respondFromList(ref.threadId, request, decision)
                                                         }) else null,
+                                                    onBulk =
+                                                        if (canOperate) ({ action, refs, until ->
+                                                            model.bulkThreads(
+                                                                action,
+                                                                refs.filter { it.connectionId == app.activeConnectionId }
+                                                                    .map { it.threadId },
+                                                                until,
+                                                            )
+                                                        }) else null,
+                                                    onGroup =
+                                                        if (canOperate) ({ refs, group ->
+                                                            model.groupThreads(
+                                                                refs.filter { it.connectionId == app.activeConnectionId }
+                                                                    .map { it.threadId },
+                                                                group,
+                                                            )
+                                                        }) else null,
+                                                    onEditGroup =
+                                                        if (canOperate) ({ group, name -> model.editThreadGroup(group, name) })
+                                                        else null,
                                                     onEnvironmentThreadOpen = { ref ->
                                                         review(emptyList())
                                                         if (
@@ -1288,6 +1336,12 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                     )
                                                                 },
                                                                 thread = selectedThread,
+                                                                suggestion =
+                                                                    offeredPromptSuggestion(
+                                                                        repository.promptSuggestion,
+                                                                        selectedThread,
+                                                                        repository.history?.runs.orEmpty(),
+                                                                    ),
                                                                 timeline = repository.timeline,
                                                                 pendingRequests =
                                                                     repository.pendingRequests,

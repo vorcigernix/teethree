@@ -7,6 +7,37 @@ import com.example.teethree.data.subagentsRunning
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.semantics.Role
+import com.example.teethree.data.BulkThreadAction
+import com.example.teethree.data.BulkThreadPlan
+import com.example.teethree.data.GroupedRow
+import com.example.teethree.data.hidePressure
+import com.example.teethree.data.hostPressure
+import com.example.teethree.data.shownPressureWarnings
+import com.example.teethree.data.ThreadGroup
+import com.example.teethree.data.groupedRows
+import com.example.teethree.data.listedThreadGroups
+import com.example.teethree.data.threadGroupsOn
+import com.example.teethree.data.bool
+import com.example.teethree.data.bulkThreadPlan
+import com.example.teethree.data.threadSnoozeChoices
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -61,6 +92,7 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -91,6 +123,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -179,6 +212,15 @@ fun WorkspaceScreen(
     /** Thread ids whose answer from the list is on its way. */
     answeringThreadIds: Set<String> = emptySet(),
     onListRespond: ((WorkspaceThreadRef, RuntimeRequest, String) -> Unit)? = null,
+    /**
+     * One action on several chats picked together. Only chats [canSettle] allows can be picked:
+     * those on the active connection, where commands go.
+     */
+    onBulk: ((BulkThreadAction, List<WorkspaceThreadRef>, Instant?) -> Unit)? = null,
+    /** Moves chats into a group, or out of theirs with null. */
+    onGroup: ((List<WorkspaceThreadRef>, ThreadGroup?) -> Unit)? = null,
+    /** Renames a group, or breaks it up with a null name. */
+    onEditGroup: ((ThreadGroup, String?) -> Unit)? = null,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var searchVisible by rememberSaveable { mutableStateOf(false) }
@@ -216,6 +258,25 @@ fun WorkspaceScreen(
     // Bumped on every settle and Undo, so a returning row gets a fresh, unswiped state.
     val swipeGenerations = remember { mutableStateMapOf<String, Int>() }
     var menuOpen by remember { mutableStateOf(false) }
+    // Chats picked to act on together; null when the list isn't selecting.
+    var selection by rememberSaveable(stateSaver = SelectionSaver) { mutableStateOf<Set<String>?>(null) }
+    var bulkSnoozing by remember { mutableStateOf(false) }
+    var confirmBulkDelete by remember { mutableStateOf(false) }
+    // Groups folded or opened against how their part of the list starts.
+    var groupToggles by rememberSaveable(stateSaver = GroupTogglesSaver) { mutableStateOf(emptySet<String>()) }
+    var groupPicker by remember { mutableStateOf(false) }
+    var renamingGroup by remember { mutableStateOf<ThreadGroup?>(null) }
+    var ungroupingGroup by remember { mutableStateOf<ThreadGroup?>(null) }
+    val context = LocalContext.current
+    val pressureStore = remember(context) { PressureDismissalStore(context) }
+    var pressureHides by remember(pressureStore) { mutableStateOf(pressureStore.read()) }
+    // A timed hide runs out on its own: the notice looks again each minute.
+    val minute by produceState(Instant.now()) {
+        while (true) {
+            delay(60_000)
+            value = Instant.now()
+        }
+    }
     val sources =
         environments
             ?: listOf(
@@ -409,6 +470,184 @@ fun WorkspaceScreen(
             }
         }
     }
+    val activeConfig = sources.find { it.connectionId == selectedConnectionId }?.serverConfig ?: serverConfig
+    val snoozing = activeConfig?.obj("environment")?.obj("capabilities")?.bool("threadSnooze") == true
+    // A machine's last reading is stale once it disconnects, so only live machines warn.
+    val strained =
+        sources
+            .filter { it.phase == WorkspaceEnvironmentPhase.Live }
+            .mapNotNull { source ->
+                val pressure = hostPressure(source.serverConfig) ?: return@mapNotNull null
+                val environmentId = source.environmentId ?: source.connectionId
+                val kinds = shownPressureWarnings(pressureHides, environmentId, pressure, minute)
+                if (kinds.isEmpty()) null
+                else StrainedMachine(source.connectionId, environmentId, source.label, pressure, kinds)
+            }
+    // Machines whose Thread groups setting is on; elsewhere a chat lists as if in no group.
+    val groupsOn =
+        remember(sources) { sources.filter { threadGroupsOn(it.serverConfig) }.mapTo(hashSetOf()) { it.connectionId } }
+    // Settled and snoozed chats are set aside, so their groups start folded.
+    fun groupParked(heading: String) = heading == "Settled" || (heading == "" && settledTab) || showSnoozed
+    fun groupToggleKey(heading: String, groupId: String) = if (groupParked(heading)) "parked:$groupId" else groupId
+    // Needs you and Running stay in the order things happen: only resting chats gather in groups.
+    fun groupsListIn(heading: String) =
+        !showArchived && (heading == "Earlier" || heading == "Current" || heading == "Settled" || (heading == "" && settledTab))
+    val layouts =
+        sections.map { (heading, rows) ->
+            if (groupsOn.isEmpty() || !groupsListIn(heading)) rows.map { GroupedRow.Item(it, null) }
+            else
+                groupedRows(
+                    rows,
+                    groupOf = { row -> row.thread.group?.takeIf { row.ref.connectionId in groupsOn } },
+                    collapsed = { group -> (groupToggleKey(heading, group.id) in groupToggles) != groupParked(heading) },
+                    keep = { row ->
+                        row.thread.id == selectedThreadId &&
+                            (selectedConnectionId == null || row.ref.connectionId == selectedConnectionId)
+                    },
+                )
+        }
+    // Only what the list shows can be picked: a folded group's chats aren't.
+    val selectableRows =
+        if (onBulk == null) emptyList()
+        else
+            layouts
+                .flatMap { entries -> entries.mapNotNull { (it as? GroupedRow.Item)?.row } }
+                .filter { canSettle(it.ref) }
+                .distinctBy { settleKey(it.ref) }
+    val selectedRows = selection?.let { keys -> selectableRows.filter { settleKey(it.ref) in keys } }.orEmpty()
+    val bulkPlan =
+        remember(selectedRows, snoozing, lifecycleNow) {
+            bulkThreadPlan(selectedRows.map { it.thread }, Instant.now(), snoozing)
+        }
+    BackHandler(enabled = selection != null) { selection = null }
+    fun settleMany(rows: List<EnvironmentThreadItem>, target: Boolean) {
+        val bulk = onBulk ?: return
+        fun guess(value: Boolean) = rows.forEach { row ->
+            val key = settleKey(row.ref)
+            swipeGenerations[key] = (swipeGenerations[key] ?: 0) + 1
+            settleGuesses[key] = value
+        }
+        guess(target)
+        bulk(if (target) BulkThreadAction.Settle else BulkThreadAction.Unsettle, rows.map { it.ref }, null)
+        scope.launch {
+            launch {
+                delay(15_000)
+                rows.forEach { row ->
+                    val key = settleKey(row.ref)
+                    if (settleGuesses[key] == target) settleGuesses.remove(key)
+                }
+            }
+            snackbar.currentSnackbarData?.dismiss()
+            val result =
+                snackbar.showSnackbar(
+                    if (target) "${chatCount(rows.size)} settled"
+                    else "${chatCount(rows.size)} moved back to Current",
+                    actionLabel = "Undo",
+                    duration = SnackbarDuration.Short,
+                )
+            if (result == SnackbarResult.ActionPerformed) {
+                guess(!target)
+                bulk(if (target) BulkThreadAction.Unsettle else BulkThreadAction.Settle, rows.map { it.ref }, null)
+            }
+        }
+    }
+    fun runBulk(action: BulkThreadAction, until: Instant? = null) {
+        val bulk = onBulk ?: return
+        val ids = bulkPlan.targets(action).mapTo(hashSetOf()) { it.id }
+        val rows = selectedRows.filter { it.thread.id in ids }
+        if (rows.isEmpty()) return
+        selection = null
+        val refs = rows.map { it.ref }
+        when (action) {
+            BulkThreadAction.Settle, BulkThreadAction.Unsettle ->
+                settleMany(rows, action == BulkThreadAction.Settle)
+            BulkThreadAction.Archive -> {
+                bulk(action, refs, null)
+                scope.launch {
+                    snackbar.currentSnackbarData?.dismiss()
+                    val result =
+                        snackbar.showSnackbar(
+                            "${chatCount(rows.size)} archived",
+                            actionLabel = "Undo",
+                            duration = SnackbarDuration.Short,
+                        )
+                    if (result == SnackbarResult.ActionPerformed) bulk(BulkThreadAction.Unarchive, refs, null)
+                }
+            }
+            else -> bulk(action, refs, until)
+        }
+    }
+    fun groupSelected(group: ThreadGroup?) {
+        val move = onGroup ?: return
+        val rows = selectedRows.filter { if (group == null) it.thread.group != null else it.thread.group != group }
+        selection = null
+        if (rows.isNotEmpty()) move(rows.map { it.ref }, group)
+    }
+    if (groupPicker)
+        GroupPickerDialog(
+            groups = listedThreadGroups(sources.filter { it.connectionId in groupsOn }.flatMap { it.threads }),
+            title = if (selectedRows.isNotEmpty() && selectedRows.all { it.thread.group != null }) "Move to group" else "Add to group",
+            onJoin = { group ->
+                groupPicker = false
+                groupSelected(group)
+            },
+            onDismiss = { groupPicker = false },
+        )
+    renamingGroup?.let { group ->
+        GroupRenameDialog(
+            group,
+            onRename = { name ->
+                renamingGroup = null
+                onEditGroup?.invoke(group, name)
+            },
+            onDismiss = { renamingGroup = null },
+        )
+    }
+    ungroupingGroup?.let { group ->
+        GroupUngroupDialog(
+            group,
+            onUngroup = {
+                ungroupingGroup = null
+                onEditGroup?.invoke(group, null)
+            },
+            onDismiss = { ungroupingGroup = null },
+        )
+    }
+    if (bulkSnoozing) AlertDialog(
+        onDismissRequest = { bulkSnoozing = false },
+        title = { Text("Snooze ${chatCount(bulkPlan.targets(BulkThreadAction.Snooze).size).lowercase()}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                threadSnoozeChoices(activeConfig, Instant.now()).forEach { choice ->
+                    TextButton(onClick = {
+                        bulkSnoozing = false
+                        runBulk(BulkThreadAction.Snooze, choice.until)
+                    }) { Text(choice.label) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { bulkSnoozing = false }) { Text("Cancel") } },
+    )
+    if (confirmBulkDelete) {
+        val count = bulkPlan.targets(BulkThreadAction.Delete).size
+        AlertDialog(
+            onDismissRequest = { confirmBulkDelete = false },
+            title = { Text(if (count == 1) "Delete this chat?" else "Delete $count chats?") },
+            text = {
+                Text(
+                    (if (count == 1) "It's" else "They're") +
+                        " removed from the desktop and every device. This can't be undone."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmBulkDelete = false
+                    runBulk(BulkThreadAction.Delete)
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmBulkDelete = false }) { Text("Cancel") } },
+        )
+    }
     if (confirmSettle) AlertDialog(
         onDismissRequest = { confirmSettle = false },
         title = { Text("Settle ${completed.size} completed chats?") },
@@ -422,7 +661,11 @@ fun WorkspaceScreen(
     val listKey = listOf(query, settledTab, projectGroupKey, filter, showArchived, showSnoozed)
     var previousList by remember { mutableStateOf(listKey) }
     LaunchedEffect(listKey) {
-        if (listKey != previousList) list.scrollToItem(0)
+        if (listKey != previousList) {
+            list.scrollToItem(0)
+            // Another view shows other chats: what was picked here isn't on screen any more.
+            selection = null
+        }
         previousList = listKey
     }
     val ambient = rememberAmbientStage()
@@ -436,6 +679,32 @@ fun WorkspaceScreen(
         topBar = {
             Surface(color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
                 Column(Modifier.statusBarsPadding()) {
+                    if (selection != null)
+                        Row(
+                            Modifier.fillMaxWidth().height(68.dp).padding(end = 8.dp).testTag("selection-header"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = { selection = null }) {
+                                Icon(Icons.Outlined.Close, "Stop selecting")
+                            }
+                            Text(
+                                if (selectedRows.isEmpty()) "Select chats" else "${selectedRows.size} selected",
+                                Modifier.weight(1f).padding(start = 4.dp),
+                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Medium),
+                            )
+                            val everything = selectableRows.isNotEmpty() && selectedRows.size == selectableRows.size
+                            TextButton(
+                                onClick = {
+                                    selection =
+                                        if (everything) emptySet()
+                                        else selectableRows.mapTo(linkedSetOf()) { settleKey(it.ref) }
+                                },
+                                enabled = selectableRows.isNotEmpty(),
+                            ) {
+                                Text(if (everything) "Select none" else "Select all")
+                            }
+                        }
+                    else
                     Row(
                         Modifier.fillMaxWidth().height(68.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -525,6 +794,15 @@ fun WorkspaceScreen(
                                         else onNewThread()
                                     },
                                 )
+                                if (onBulk != null)
+                                    DropdownMenuItem(
+                                        text = { Text("Select chats") },
+                                        enabled = selectableRows.isNotEmpty(),
+                                        onClick = {
+                                            menuOpen = false
+                                            selection = emptySet()
+                                        },
+                                    )
                                 if (!showArchived && !settledTab && filter == ChatFilter.All && !searching && completed.isNotEmpty())
                                     DropdownMenuItem(
                                         text = { Text("Settle completed (${completed.size})") },
@@ -726,6 +1004,30 @@ fun WorkspaceScreen(
                     }
                 })
             else null
+        val dock: (@Composable () -> Unit)? =
+            if (selection != null)
+                ({
+                    BulkActionBar(
+                        bulkPlan,
+                        archivedView = showArchived,
+                        snoozing = snoozing,
+                        onAddToGroup =
+                            if (onGroup != null && !showArchived && selectedConnectionId.let { it == null || it in groupsOn } && threadGroupsOn(activeConfig))
+                                ({ groupPicker = true })
+                            else null,
+                        onRemoveFromGroup =
+                            if (onGroup != null && selectedRows.any { it.thread.group != null }) ({ groupSelected(null) })
+                            else null,
+                        onAction = { action ->
+                            when (action) {
+                                BulkThreadAction.Snooze -> bulkSnoozing = true
+                                BulkThreadAction.Delete -> confirmBulkDelete = true
+                                else -> runBulk(action)
+                            }
+                        },
+                    )
+                })
+            else composer
         val link = LocalLink.current
         val linkTrouble = link != null && link.phase.offline
         val reducedMotion = rememberReducedMotion()
@@ -743,7 +1045,7 @@ fun WorkspaceScreen(
         FloatingDockLayout(
             com.example.teethree.ui.adaptive.DockSlots.List,
             Modifier.fillMaxSize().padding(insets),
-            dock = composer,
+            dock = dock,
         ) { dockPadding ->
         LazyColumn(
             Modifier.fillMaxSize(),
@@ -754,7 +1056,7 @@ fun WorkspaceScreen(
                     end = 20.dp,
                     top = 0.dp,
                     bottom =
-                        (if (composer != null) dockPadding
+                        (if (dock != null) dockPadding
                         else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()) +
                             8.dp,
                 ),
@@ -780,6 +1082,37 @@ fun WorkspaceScreen(
                         }
                     }
                 }
+            if (strained.isNotEmpty())
+                item(key = "host-pressure") {
+                    fun threadOf(machine: StrainedMachine, threadId: String) =
+                        sources.find { it.connectionId == machine.connectionId }?.threads?.find { it.id == threadId }
+                    HostPressureNotice(
+                        strained,
+                        threadTitle = { machine, threadId -> threadOf(machine, threadId)?.title?.ifBlank { "Untitled chat" } },
+                        onOpenThread = { machine, threadId ->
+                            val thread = threadOf(machine, threadId)
+                            if (onEnvironmentThreadOpen != null)
+                                onEnvironmentThreadOpen(
+                                    WorkspaceThreadRef(
+                                        machine.connectionId,
+                                        sources.find { it.connectionId == machine.connectionId }?.environmentId,
+                                        threadId,
+                                    )
+                                )
+                            else thread?.let(onThreadOpen)
+                        },
+                        onHide = { hide ->
+                            pressureHides =
+                                hidePressure(
+                                    pressureHides,
+                                    strained.map { Triple(it.environmentId, it.pressure, it.kinds) },
+                                    hide,
+                                    Instant.now(),
+                                )
+                            pressureStore.save(pressureHides)
+                        },
+                    )
+                }
             if (inbox && !searching && !showArchived && waitingRows.isNotEmpty() && onReviewRequests != null)
                 item(key = "review-requests") {
                     FilledTonalButton(
@@ -787,7 +1120,8 @@ fun WorkspaceScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Review in order · ${waitingRows.size}") }
                 }
-            sections.forEach { (heading, rows) ->
+            sections.forEachIndexed { sectionIndex, (heading, rows) ->
+                val entries = layouts[sectionIndex]
                 // Earlier always shows when something is settled: its heading is the way there.
                 if (rows.isNotEmpty() || (heading == "Earlier" && settled.isNotEmpty())) {
                     if (heading.isNotEmpty()) item(key = "section:$heading") {
@@ -817,31 +1151,69 @@ fun WorkspaceScreen(
                         }
                     }
                     items(
-                        rows,
-                        key = { Json.encodeToString(listOf(it.ref.connectionId, it.ref.threadId)) },
-                    ) { row ->
+                        entries,
+                        key = { entry ->
+                            when (entry) {
+                                is GroupedRow.Heading -> "group:$heading:${entry.group.id}"
+                                is GroupedRow.Item ->
+                                    Json.encodeToString(listOf(entry.row.ref.connectionId, entry.row.ref.threadId))
+                            }
+                        },
+                        contentType = { if (it is GroupedRow.Heading) "group" else "chat" },
+                    ) { entry ->
+                        val itemMotion =
+                            if (reducedMotion) Modifier
+                            else
+                                Modifier.animateItem(
+                                    fadeInSpec = tween(300),
+                                    placementSpec =
+                                        spring(
+                                            stiffness = Spring.StiffnessMediumLow,
+                                            visibilityThreshold = IntOffset.VisibilityThreshold,
+                                        ),
+                                    fadeOutSpec = tween(150),
+                                )
+                        if (entry is GroupedRow.Heading) {
+                            val group = entry.group
+                            val editable =
+                                onEditGroup != null && rows.any { it.thread.group?.id == group.id && canSettle(it.ref) }
+                            GroupHeadingRow(
+                                entry,
+                                onToggle = {
+                                    val key = groupToggleKey(heading, group.id)
+                                    groupToggles = if (key in groupToggles) groupToggles - key else groupToggles + key
+                                },
+                                onRename = if (editable) ({ renamingGroup = group }) else null,
+                                onUngroup = if (editable) ({ ungroupingGroup = group }) else null,
+                                modifier = itemMotion,
+                            )
+                            return@items
+                        }
+                        val member = entry as GroupedRow.Item
+                        val row = member.row
                         val rowSettled = row.isSettled()
                         val swipeable =
-                            !showArchived && !row.thread.needsAttention && !row.thread.isWorking() && canSettle(row.ref)
+                            selection == null && !showArchived && !row.thread.needsAttention &&
+                                !row.thread.isWorking() && canSettle(row.ref)
+                        val rowKey = settleKey(row.ref)
+                        val selectable = onBulk != null && canSettle(row.ref)
+                        GroupMemberFrame(member.group, member.last, itemMotion) {
                         SettleSwipe(
                             settled = rowSettled,
                             generation = swipeGenerations[settleKey(row.ref)] ?: 0,
                             enabled = swipeable,
                             onSettle = { setSettled(row, !rowSettled) },
-                            modifier =
-                                if (reducedMotion) Modifier
-                                else
-                                    Modifier.animateItem(
-                                        fadeInSpec = tween(300),
-                                        placementSpec =
-                                            spring(
-                                                stiffness = Spring.StiffnessMediumLow,
-                                                visibilityThreshold = IntOffset.VisibilityThreshold,
-                                            ),
-                                        fadeOutSpec = tween(150),
-                                    ),
                         ) {
                         val ownConnection = selectedConnectionId == null || row.ref.connectionId == selectedConnectionId
+                        SelectableRow(
+                            selecting = selection != null,
+                            checked = selection?.contains(rowKey) == true,
+                            enabled = selectable,
+                            label = row.thread.title.ifBlank { "Untitled chat" },
+                            onToggle = {
+                                selection = selection?.let { if (rowKey in it) it - rowKey else it + rowKey }
+                            },
+                        ) {
                         WorkspaceThreadRow(
                             row.thread,
                             buildString {
@@ -863,7 +1235,10 @@ fun WorkspaceScreen(
                             request = if (ownConnection && onListRespond != null) listRequests[row.thread.id] else null,
                             answering = ownConnection && row.thread.id in answeringThreadIds,
                             onRespond = { request, decision -> onListRespond?.invoke(row.ref, request, decision) },
+                            onLongClick = if (selectable && selection == null) ({ selection = setOf(rowKey) }) else null,
                         )
+                        }
+                        }
                         }
                     }
                 }
@@ -914,7 +1289,7 @@ fun WorkspaceScreen(
             Modifier.align(Alignment.BottomCenter)
                 .padding(
                     bottom =
-                        if (composer != null) dockPadding
+                        if (dock != null) dockPadding
                         else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 ),
         )
@@ -938,13 +1313,24 @@ private fun WorkspaceThreadRow(
     request: RuntimeRequest? = null,
     answering: Boolean = false,
     onRespond: (RuntimeRequest, String) -> Unit = { _, _ -> },
+    /** Starts picking chats to act on together, with this one picked. */
+    onLongClick: (() -> Unit)? = null,
 ) {
     when {
-        thread.needsAttention -> NeedsYouCard(thread, project, onClick, modifier, live, request, answering, onRespond)
-        thread.isWorking() -> RunningCard(thread, project, isSelected, live, onClick, modifier)
-        else -> EarlierRow(thread, project, isSelected, live, onClick, modifier, fresh)
+        thread.needsAttention ->
+            NeedsYouCard(thread, project, onClick, modifier, live, request, answering, onRespond, onLongClick)
+        thread.isWorking() -> RunningCard(thread, project, isSelected, live, onClick, modifier, onLongClick)
+        else -> EarlierRow(thread, project, isSelected, live, onClick, modifier, fresh, onLongClick)
     }
 }
+
+/** A row's tap and long press: a long press starts picking chats. */
+private fun Modifier.rowClicks(onClick: () -> Unit, onLongClick: (() -> Unit)?) =
+    combinedClickable(
+        onClick = onClick,
+        onLongClick = onLongClick,
+        onLongClickLabel = if (onLongClick != null) "Select" else null,
+    )
 
 /**
  * A request waiting on you: the one loud thing on the list, filled with rose resin. A plain
@@ -960,6 +1346,7 @@ private fun NeedsYouCard(
     request: RuntimeRequest?,
     answering: Boolean,
     onRespond: (RuntimeRequest, String) -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val time = relativeThreadTime(thread.updatedAt)
     // Only a one-time allow without a warning is safe to give from a glance at the list.
@@ -977,7 +1364,7 @@ private fun NeedsYouCard(
                 ambient = AmbientGlow(.72f, reachX = 84.dp, reachY = 100.dp).takeIf { live },
             )
             .border(1.dp, RoseEdge, RoundedCornerShape(30.dp))
-            .clickable(onClick = onClick)
+            .rowClicks(onClick, onLongClick)
             .padding(start = 20.dp, top = 16.dp, end = 16.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1071,6 +1458,7 @@ private fun RunningCard(
     live: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val time = relativeThreadTime(thread.updatedAt)
     val shape = RoundedCornerShape(26.dp)
@@ -1085,7 +1473,7 @@ private fun RunningCard(
                 shadowBlur = 24.dp, shadowOffset = 10.dp,
             )
             .border(1.dp, if (isSelected) Color.White.copy(alpha = .4f) else RunningEdge, shape)
-            .clickable(onClick = onClick)
+            .rowClicks(onClick, onLongClick)
             .semantics { selected = isSelected }
             .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1135,6 +1523,7 @@ private fun EarlierRow(
     onClick: () -> Unit,
     modifier: Modifier,
     fresh: Boolean,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val unread = thread.completedSinceVisit()
@@ -1155,7 +1544,7 @@ private fun EarlierRow(
         modifier.fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(if (isSelected) colors.surfaceContainer else Color.Transparent)
-            .clickable(onClick = onClick)
+            .rowClicks(onClick, onLongClick)
             .semantics { selected = isSelected }
             .drawBehind {
                 if (changeTint > 0f) drawRect(tintColor.copy(alpha = changeTint))
@@ -1282,3 +1671,192 @@ private fun relativeThreadTime(value: String): String = runCatching {
     }
 }
     .getOrDefault("")
+
+private val SelectionSaver =
+    Saver<Set<String>?, ArrayList<String>>(save = { it?.let(::ArrayList) }, restore = { it.toSet() })
+
+private fun chatCount(count: Int) = if (count == 1) "1 chat" else "$count chats"
+
+private val GroupTogglesSaver = Saver<Set<String>, ArrayList<String>>(save = { ArrayList(it) }, restore = { it.toSet() })
+
+/**
+ * While the list is picking chats, a row gets a mark on its left and a tap picks it instead of
+ * opening it. Rows that can't be picked (another connection's) step back. The row keeps its place
+ * in the tree either way, so nothing inside it starts over.
+ */
+@Composable
+private fun SelectableRow(
+    selecting: Boolean,
+    checked: Boolean,
+    enabled: Boolean,
+    label: String,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().then(
+            if (selecting && !enabled)
+                // Per draw, so a card's glow past its edge isn't cut off by a layer.
+                Modifier.graphicsLayer {
+                    alpha = .45f
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                }
+            else Modifier
+        ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AnimatedVisibility(
+            selecting,
+            enter = expandHorizontally() + fadeIn(),
+            exit = shrinkHorizontally() + fadeOut(),
+        ) {
+            SelectionMark(checked, enabled)
+        }
+        Box(Modifier.weight(1f)) {
+            content()
+            if (selecting)
+                Box(
+                    Modifier.matchParentSize()
+                        .toggleable(
+                            value = checked,
+                            enabled = enabled,
+                            role = Role.Checkbox,
+                            onValueChange = { onToggle() },
+                        )
+                        .semantics { contentDescription = label }
+                        .testTag("select-row")
+                )
+        }
+    }
+}
+
+@Composable
+private fun SelectionMark(checked: Boolean, enabled: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val fill by animateColorAsState(if (checked) colors.onSurface else Color.Transparent, label = "selection")
+    Box(
+        Modifier.padding(start = 2.dp, end = 12.dp)
+            .size(24.dp)
+            .background(fill, CircleShape)
+            .border(
+                1.5.dp,
+                if (checked) colors.onSurface else colors.outline.copy(alpha = if (enabled) 1f else .5f),
+                CircleShape,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp), tint = colors.surface)
+    }
+}
+
+/** While picking chats: what can be done to them, where the composer sits otherwise. */
+@Composable
+private fun BulkActionBar(
+    plan: BulkThreadPlan,
+    archivedView: Boolean,
+    snoozing: Boolean,
+    onAction: (BulkThreadAction) -> Unit,
+    onAddToGroup: (() -> Unit)? = null,
+    onRemoveFromGroup: (() -> Unit)? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    var more by remember { mutableStateOf(false) }
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).testTag("bulk-actions"),
+        shape = RoundedCornerShape(30.dp),
+        color = colors.surfaceContainerHigh,
+        border = BorderStroke(1.dp, colors.outlineVariant),
+        shadowElevation = 8.dp,
+    ) {
+        Row(
+            Modifier.padding(8.dp).height(48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val snooze = plan.snoozeAction
+            val showsSnooze = snoozing && !archivedView && plan.targets(snooze).isNotEmpty()
+            if (plan.selected.isEmpty())
+                Text(
+                    "Tap chats to pick them",
+                    Modifier.weight(1f).padding(start = 12.dp),
+                    color = colors.onSurfaceVariant,
+                )
+            else {
+                plan.primary?.let { action ->
+                    Button(
+                        onClick = { onAction(action) },
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.onSurface,
+                            contentColor = colors.surface,
+                        ),
+                    ) {
+                        Text(plan.label(action), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (showsSnooze)
+                    FilledTonalButton(
+                        onClick = { onAction(snooze) },
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    ) {
+                        Text(plan.label(snooze), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                if (plan.primary == null && !showsSnooze) Spacer(Modifier.weight(1f))
+            }
+            Box {
+                IconButton(onClick = { more = true }, enabled = plan.selected.isNotEmpty()) {
+                    Icon(Icons.Outlined.MoreHoriz, "More actions")
+                }
+                DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                    @Composable
+                    fun item(label: String, color: Color = Color.Unspecified, run: () -> Unit) =
+                        DropdownMenuItem(
+                            text = { Text(label, color = color) },
+                            onClick = {
+                                more = false
+                                run()
+                            },
+                        )
+                    fun offered(action: BulkThreadAction) = action != plan.primary && plan.targets(action).isNotEmpty()
+                    listOf(
+                            // A search can pick settled and current chats together.
+                            BulkThreadAction.Unsettle,
+                            BulkThreadAction.Pin,
+                            BulkThreadAction.Unpin,
+                            BulkThreadAction.MarkUnread,
+                        )
+                        .filter(::offered)
+                        .forEach { action -> item(plan.label(action)) { onAction(action) } }
+                    onAddToGroup?.let { item("Add to group…", run = it) }
+                    onRemoveFromGroup?.let { item("Remove from group", run = it) }
+                    listOf(if (archivedView) BulkThreadAction.Unarchive else BulkThreadAction.Archive, BulkThreadAction.Delete)
+                        .filter(::offered)
+                        .forEach { action ->
+                            item(plan.label(action), if (action == BulkThreadAction.Delete) colors.error else Color.Unspecified) {
+                                onAction(action)
+                            }
+                        }
+                }
+            }
+        }
+    }
+}
+
+private fun BulkThreadPlan.label(action: BulkThreadAction): String {
+    val name =
+        when (action) {
+            BulkThreadAction.Settle -> "Settle"
+            BulkThreadAction.Unsettle -> "Move to Current"
+            BulkThreadAction.Snooze -> "Snooze"
+            BulkThreadAction.Wake -> "Wake"
+            BulkThreadAction.Pin -> "Pin"
+            BulkThreadAction.Unpin -> "Unpin"
+            BulkThreadAction.MarkUnread -> "Mark unread"
+            BulkThreadAction.Archive -> "Archive"
+            BulkThreadAction.Unarchive -> "Unarchive"
+            BulkThreadAction.Delete -> "Delete"
+        }
+    val count = targets(action).size
+    // When only some of the picked chats take it, say how many do.
+    return if (count == selected.size) name else "$name ($count)"
+}

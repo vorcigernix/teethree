@@ -37,6 +37,7 @@ import com.example.teethree.data.nullableString
 import com.example.teethree.data.obj
 import com.example.teethree.data.parsedInstant
 import com.example.teethree.data.providerManagedChild
+import com.example.teethree.data.snoozeWakeLabel
 import com.example.teethree.data.string
 import com.example.teethree.data.subagentStopTarget
 import com.example.teethree.data.threadCanSnooze
@@ -158,7 +159,7 @@ fun ThreadStatusPanel(
                     if (busy) BusyLine("Updating…", style = MaterialTheme.typography.bodySmall)
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    if (snoozed) Text("Snoozed until ${thread.snoozedUntil}")
+                    if (snoozed) Text(snoozeWakeLabel(thread.snoozedUntil, now) ?: "Snoozed")
                     else if (thread.settled) Text("Settled") else if (woke) Text("Woke from snooze")
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         if (snoozed)

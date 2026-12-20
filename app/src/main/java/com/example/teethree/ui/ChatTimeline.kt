@@ -380,6 +380,7 @@ internal fun ChatTimeline(
                             onReviewChanges?.takeIf { changes.checkpointId in reviewable }?.let { { it(changes) } }
                         },
                     reviewing = reviewing != null && extras.changes[item.id]?.checkpointId == reviewing,
+                    replyActions = item.id in extras.replies,
                 ) { top ->
                     jumpPlacement = item.id to top
                 }
@@ -514,6 +515,7 @@ private fun TimelineRow(
     changes: TurnChanges? = null,
     onReviewChanges: (() -> Unit)? = null,
     reviewing: Boolean = false,
+    replyActions: Boolean = false,
     onFindPosition: (Float?) -> Unit = {},
 ) {
     val user = item.type == "user"
@@ -597,8 +599,15 @@ private fun TimelineRow(
             // What the turn set out to do sits under the request; what it changed, under the reply.
             if (user && plan != null)
                 PlanCard(planSteps(plan), planLive, Modifier.padding(top = TimelineBlockGap))
+            val actions = !user && replyActions && !item.streaming && item.text.isNotBlank()
+            if (actions) ReplyActions(item.text)
             if (!user && changes != null && !item.streaming)
-                ChangesCard(changes, onReviewChanges, Modifier.padding(top = TimelineBlockGap), opening = reviewing)
+                ChangesCard(
+                    changes,
+                    onReviewChanges,
+                    Modifier.padding(top = if (actions) 4.dp else TimelineBlockGap),
+                    opening = reviewing,
+                )
         } else if (item.type == "todo_list") {
             // The turn's opening message is not loaded, so the plan stands where the list was.
             if (plan != null) PlanCard(planSteps(plan), planLive)

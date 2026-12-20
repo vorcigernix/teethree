@@ -3,6 +3,11 @@ package com.example.teethree.data
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.time.format.TextStyle
+import java.time.temporal.ChronoUnit
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -214,6 +219,31 @@ internal fun subagentStopTarget(agent: JsonObject): SubagentStopTarget? {
 
 data class ThreadSnoozeChoice(val label: String, val until: Instant)
 
+/** A wake so far out it never comes, as the desktop writes it: asleep until you wake it. */
+internal val IndefiniteSnooze: Instant = Instant.parse("9999-12-31T23:59:59Z")
+
+/** When a snoozed thread wakes, in words: today's time, tomorrow, a weekday, a date, or never. */
+internal fun snoozeWakeLabel(
+    snoozedUntil: String?,
+    now: Instant,
+    zone: ZoneId = ZoneId.systemDefault(),
+    locale: Locale = Locale.getDefault(),
+): String? {
+    val wake = parsedInstant(snoozedUntil) ?: return null
+    if (!wake.isBefore(IndefiniteSnooze)) return "Snoozed until you wake it"
+    val local = wake.atZone(zone)
+    val time = "%02d:%02d".format(local.hour, local.minute)
+    val day =
+        when (ChronoUnit.DAYS.between(now.atZone(zone).toLocalDate(), local.toLocalDate())) {
+            0L -> null
+            1L -> "tomorrow"
+            in 2L..6L -> local.dayOfWeek.getDisplayName(TextStyle.FULL, locale)
+            else ->
+                local.toLocalDate().format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
+        }
+    return "Snoozed until ${listOfNotNull(day, time).joinToString(" ")}"
+}
+
 internal fun threadSnoozeChoices(
     config: JsonObject?,
     now: Instant,
@@ -301,7 +331,7 @@ internal fun threadSnoozeChoices(
             } else null
         }
         .sortedBy { it.until.epochSecond / 60 }
-        .distinctBy { it.until.epochSecond / 60 }
+        .distinctBy { it.until.epochSecond / 60 } + ThreadSnoozeChoice("Indefinitely", IndefiniteSnooze)
 }
 
 class ThreadStatusTools(private val repository: T3Repository) {

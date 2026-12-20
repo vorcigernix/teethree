@@ -71,8 +71,14 @@ class NativeCloudConnections(
                 label = environment.label,
                 connectionMethod = "relay",
             )
-        return authorization?.prepare(candidate)
-            ?: throw IOException("T3 Connect is not configured.")
+        val authorizer = authorization ?: throw IOException("T3 Connect is not configured.")
+        return try {
+            authorizer.prepare(candidate)
+        } catch (pending: ConnectApprovalPendingException) {
+            // The host approves new devices first. Save it anyway: the connection keeps asking,
+            // showing the code to approve, and gets in once someone does.
+            candidate
+        }
     }
 
     suspend fun unlink(environmentId: String) {

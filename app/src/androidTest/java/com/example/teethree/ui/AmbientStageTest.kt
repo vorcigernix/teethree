@@ -86,8 +86,10 @@ class AmbientStageTest {
         fun at(x: Int, y: Int) = with(compose.density) { pixels[x.dp.roundToPx(), y.dp.roundToPx()] }
         // The content above the card is untouched by the light...
         assertEquals(content, at(160, 115))
-        // ...while the bare screen beside it, the same distance from the card, is lit.
-        val lit = at(40, 115)
+        // ...while the bare screen around the card is lit where the travelling wedge is.
+        // The card spans (60, 160) to (260, 240); look just outside it all the way round.
+        val around = listOf(46 to 200, 274 to 200, 160 to 146, 160 to 254, 100 to 146, 220 to 146, 100 to 254, 220 to 254)
+        val lit = around.map { (x, y) -> at(x, y) }.maxBy { it.red + it.green + it.blue }
         assertTrue("expected light on the screen, got $lit", lit.red + lit.green + lit.blue > screen.red + screen.green + screen.blue + .06f)
     }
 

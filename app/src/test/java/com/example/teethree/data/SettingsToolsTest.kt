@@ -13,6 +13,23 @@ import org.junit.Test
 
 class SettingsToolsTest {
     @Test
+    fun settingsShowOnlyOnMachinesThatHaveThem() {
+        fun config(json: String) = Json.parseToJsonElement(json).jsonObject
+        val suggestions = nativeSettings.single { it.key == "promptSuggestionsEnabled" }
+        val groups = nativeSettings.single { it.key == "threadGroupsEnabled" }
+        // Hosts from before suggestions leave the key out; newer ones always send it.
+        assertFalse(settingOffered(config("""{"settings":{}}"""), suggestions))
+        assertTrue(settingOffered(config("""{"settings":{"promptSuggestionsEnabled":false}}"""), suggestions))
+        assertFalse(settingOffered(config("""{"settings":{"threadGroupsEnabled":false}}"""), groups))
+        assertTrue(
+            settingOffered(
+                config("""{"environment":{"capabilities":{"threadGroups":true}},"settings":{}}"""),
+                groups,
+            )
+        )
+    }
+
+    @Test
     fun projectSettingWritesPreserveUnknownKeysAndSeparateInheritFromNullableOff() {
         val settings =
             Json.parseToJsonElement(

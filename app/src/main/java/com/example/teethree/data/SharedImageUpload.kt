@@ -35,11 +35,18 @@ internal fun fittedImageSize(width: Int, height: Int, maxEdge: Int = 2000): Pair
         (height * factor).roundToInt().coerceIn(1, maxEdge)
 }
 
+/**
+ * Shrinks an image to at most 2000 px on a side and 10 MiB, as the desktop does: Claude turns away
+ * bigger images once a conversation holds many, and an image sent mid-turn is passed on as it is.
+ * [reencode] writes it again even when it is small enough, which also drops its EXIF data, such
+ * as where a photo was taken.
+ */
 internal fun prepareSharedImage(
     source: File,
     mimeType: String,
     name: String,
     cache: File,
+    reencode: Boolean = false,
 ): SharedUploadFile {
     val mime = mimeType.lowercase().let { if (it == "image/jpg") "image/jpeg" else it }
     if (mime !in setOf("image/png", "image/jpeg"))
@@ -49,7 +56,11 @@ internal fun prepareSharedImage(
     require(bounds.outWidth > 0 && bounds.outHeight > 0) {
         "$name could not be decoded as an image."
     }
-    if (source.length() <= 10L * 1024 * 1024 && maxOf(bounds.outWidth, bounds.outHeight) <= 2000)
+    if (
+        !reencode &&
+            source.length() <= 10L * 1024 * 1024 &&
+            maxOf(bounds.outWidth, bounds.outHeight) <= 2000
+    )
         return SharedUploadFile(source, mime, name, false)
     var image =
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(source)) { decoder, info, _ ->

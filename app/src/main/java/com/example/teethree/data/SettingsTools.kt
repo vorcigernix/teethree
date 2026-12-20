@@ -31,6 +31,8 @@ data class NativeSetting(
     val number: Boolean = false,
     val projectScoped: Boolean = true,
     val capability: String? = null,
+    /** Offered only where the machine's settings name it: hosts from before it leave it out. */
+    val onlyWhenListed: Boolean = false,
 )
 
 val nativeSettings =
@@ -91,6 +93,22 @@ val nativeSettings =
             SettingsPage.Threads,
             boolean = true,
             capability = "threadAutoSettlement",
+        ),
+        NativeSetting(
+            "threadGroupsEnabled",
+            "Thread groups",
+            SettingsPage.Threads,
+            boolean = true,
+            projectScoped = false,
+            capability = "threadGroups",
+        ),
+        NativeSetting(
+            "promptSuggestionsEnabled",
+            "Suggest next prompt",
+            SettingsPage.Threads,
+            boolean = true,
+            projectScoped = false,
+            onlyWhenListed = true,
         ),
         NativeSetting(
             "defaultAutoPull",
@@ -160,12 +178,20 @@ val nativeSettings =
         ),
     )
 
+/** Whether the machine with [config] has [setting]: the capability it needs, and the key if listed. */
+internal fun settingOffered(config: JsonObject, setting: NativeSetting): Boolean =
+    (setting.capability == null || config.obj("environment").obj("capabilities").bool(setting.capability)) &&
+        (!setting.onlyWhenListed || config.obj("settings").containsKey(setting.key))
+
 class SettingsTools(private val repository: T3Repository) {
     fun config(): JsonObject = repository.state.value.serverConfig ?: JsonObject(emptyMap())
 
     fun settings(): JsonObject = config().obj("settings")
 
     fun capability(name: String) = config().obj("environment").obj("capabilities").bool(name)
+
+    /** Whether this machine has [setting] at all. */
+    fun offers(setting: NativeSetting): Boolean = settingOffered(config(), setting)
 
     fun settingValue(setting: NativeSetting, projectId: String?): JsonElement? {
         val settings = settings()
@@ -220,9 +246,7 @@ class SettingsTools(private val repository: T3Repository) {
         require(projectId == null || capability("projectSettingsOverrides")) {
             "This server does not support project settings overrides."
         }
-        require(setting.capability == null || capability(setting.capability)) {
-            "This server does not support that setting."
-        }
+        require(offers(setting)) { "This server does not support that setting." }
         check(settingManagedReason(setting, projectId) == null) {
             settingManagedReason(setting, projectId).orEmpty()
         }

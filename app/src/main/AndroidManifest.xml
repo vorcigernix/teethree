@@ -55,6 +55,15 @@
                 <data android:scheme="teethree" />
                 <data android:scheme="t3code-native" />
             </intent-filter>
+            <!-- Thread links copied from T3 Code. Android hands them over once app.t3.codes is
+                 allowed under the app's Open by default settings: the site vouches only for the
+                 desktop's own apps. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="app.t3.codes" android:pathPrefix="/threads/" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

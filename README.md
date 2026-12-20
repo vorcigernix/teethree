@@ -23,7 +23,7 @@ agents, answer them, and start new tasks from your phone, mostly by talking to i
   <img src="docs/screenshots/settings.png" width="185" alt="Settings">
 </p>
 
-These screenshots show the app with demo conversations on an emulator. The interface is a quiet near-black, and colour marks what is happening. A request waiting on you is rose resin, a running agent or a listening mic is violet, and the composer sheet you talk to is a deep, still violet. While something is going on the resin flows slowly (a runtime shader on Android 13 and later) and soft lights travel around its edge and spill onto the screen behind it. All of it goes still as soon as the action ends.
+These screenshots show the app with demo conversations on an emulator. The interface is a quiet near-black, and colour marks what is happening. A request waiting on you is rose resin, a running agent or a listening mic is violet, and the composer sheet you talk to is a deep, still violet. While something is going on, light blooms out from the middle of the resin and settles on its glass rim, where a single wedge of light glides round the edge and surges ahead each time the agent moves on to a new step. A short, soft halo follows it onto the screen behind (a runtime shader on Android 13 and later). All of it fades and goes still once the action ends.
 
 ## What it does
 

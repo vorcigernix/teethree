@@ -197,6 +197,7 @@ fun SettingsScreen(
                         )
                     }
                 }
+                item { HostedLinksCard() }
                 item {
                     Row(
                         Modifier.fillMaxWidth().padding(top = 16.dp),

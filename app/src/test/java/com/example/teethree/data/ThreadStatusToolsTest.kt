@@ -206,10 +206,12 @@ class ThreadStatusToolsTest {
             )
         val now = Instant.parse("2026-03-28T12:00:00Z")
         val choices = threadSnoozeChoices(config, now, ZoneId.of("Europe/Prague"))
+        // However the presets read, the last choice sleeps until you wake it.
         assertEquals(
-            listOf(Instant.parse("2026-03-29T07:00:00Z"), now.plusSeconds(86400)),
+            listOf(Instant.parse("2026-03-29T07:00:00Z"), now.plusSeconds(86400), IndefiniteSnooze),
             choices.map { it.until },
         )
+        assertEquals("Indefinitely", choices.last().label)
         val monday =
             json("""{"settings":{"snoozePresets":[{"kind":"at","day":"monday","time":"09:00"}]}}""")
         assertEquals(
@@ -219,8 +221,24 @@ class ThreadStatusToolsTest {
                     Instant.parse("2026-11-02T07:00:00Z"),
                     ZoneId.of("Europe/Prague"),
                 )
-                .single()
+                .first()
                 .until,
         )
+    }
+
+    @Test
+    fun aSnoozeSaysWhenItWakesAndOneThatNeverWakesSaysSo() {
+        val prague = ZoneId.of("Europe/Prague")
+        val now = Instant.parse("2026-12-20T10:00:00Z") // a Sunday, 11:00 in Prague
+        fun label(until: String) = snoozeWakeLabel(until, now, prague, java.util.Locale.US)
+        assertEquals("Snoozed until 18:00", label("2026-12-20T17:00:00Z"))
+        assertEquals("Snoozed until tomorrow 09:00", label("2026-12-21T08:00:00Z"))
+        assertEquals("Snoozed until Friday 09:00", label("2026-12-25T08:00:00Z"))
+        assertEquals("Snoozed until Jan 5, 2027 09:00", label("2027-01-05T08:00:00Z"))
+        // The desktop's "indefinitely", and anything past it, never comes.
+        assertEquals("Snoozed until you wake it", label("9999-12-31T23:59:59.000Z"))
+        assertEquals("Snoozed until you wake it", label("+10000-01-01T00:00:00Z"))
+        assertNull(snoozeWakeLabel(null, now, prague))
+        assertNull(snoozeWakeLabel("soon", now, prague))
     }
 }

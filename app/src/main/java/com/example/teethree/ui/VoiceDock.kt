@@ -148,7 +148,7 @@ internal fun VoiceDock(
     voice: VoiceInput,
     onStartVoice: (hold: Boolean) -> Unit,
     onKeyboard: () -> Unit,
-    onAttach: () -> Unit,
+    attach: AttachSources,
     enabled: Boolean,
     attachEnabled: Boolean,
     chips: List<DockChip>,
@@ -168,6 +168,9 @@ internal fun VoiceDock(
     liveStep: (@Composable () -> Unit)? = null,
     liveHint: String? = null,
     topContent: @Composable ColumnScope.() -> Unit = {},
+    /** A message the agent guesses comes next, shown while the draft is empty. */
+    suggestion: String? = null,
+    onUseSuggestion: () -> Unit = {},
 ) {
     val pushToTalk = rememberPushToTalk(voice)
     val scrolling = LocalDockScrolling.current
@@ -217,7 +220,7 @@ internal fun VoiceDock(
                     pushToTalk,
                     onStartVoice,
                     onKeyboard,
-                    onAttach,
+                    attach,
                     enabled,
                     attachEnabled,
                     chips,
@@ -231,6 +234,8 @@ internal fun VoiceDock(
                     topContent,
                     liveStep,
                     liveHint,
+                    suggestion,
+                    onUseSuggestion,
                 )
         }
     }
@@ -242,7 +247,7 @@ private fun IdleDock(
     pushToTalk: PushToTalk,
     onStartVoice: (hold: Boolean) -> Unit,
     onKeyboard: () -> Unit,
-    onAttach: () -> Unit,
+    attach: AttachSources,
     enabled: Boolean,
     attachEnabled: Boolean,
     chips: List<DockChip>,
@@ -256,6 +261,8 @@ private fun IdleDock(
     topContent: @Composable ColumnScope.() -> Unit,
     liveStep: (@Composable () -> Unit)?,
     liveHint: String?,
+    suggestion: String?,
+    onUseSuggestion: () -> Unit,
 ) {
     val compact = LocalCompactDock.current && draftPreview.isBlank() && liveStep == null
     val shape = RoundedCornerShape(36.dp)
@@ -307,6 +314,34 @@ private fun IdleDock(
                             contentAlignment = Alignment.Center,
                         ) { Icon(Icons.Default.ArrowUpward, null, Modifier.size(20.dp), tint = ResinInkDark) }
                 }
+            else if (suggestion != null && liveStep == null)
+                // What the agent guesses you'll ask next: tap to put it in the draft, then send or edit.
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = enabled, role = Role.Button, onClickLabel = "Use the suggested message", onClick = onUseSuggestion)
+                        .padding(vertical = 4.dp)
+                        .testTag("voice-dock-suggestion"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        suggestion,
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = .62f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "Use",
+                        Modifier.clip(CircleShape)
+                            .background(Color.White.copy(alpha = .14f))
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        fontSize = 13.sp,
+                        color = Color.White.copy(alpha = if (enabled) .92f else .5f),
+                    )
+                }
             // Why the mic did not work needs the full sentence, so it gets the full width.
             voice.error?.let { message ->
                 Text(
@@ -322,7 +357,7 @@ private fun IdleDock(
             // In a running conversation the sheet leads with what the agent is doing.
             if (liveStep != null) liveStep() else if (!compact) DockContextRow(chips, target)
             DockActions(
-                pushToTalk, onStartVoice, onKeyboard, onAttach, enabled, attachEnabled, chips,
+                pushToTalk, onStartVoice, onKeyboard, attach, enabled, attachEnabled, chips,
                 talkLabel = if (target == VoiceTarget.Steering) "Steer" else "Talk",
                 typeLabel = if (draftPreview.isNotBlank()) "Edit" else "Type",
                 compactHeight = liveStep != null,
@@ -404,7 +439,7 @@ private fun DockActions(
     pushToTalk: PushToTalk,
     onStartVoice: (hold: Boolean) -> Unit,
     onKeyboard: () -> Unit,
-    onAttach: () -> Unit,
+    attach: AttachSources,
     enabled: Boolean,
     attachEnabled: Boolean,
     chips: List<DockChip>,
@@ -426,15 +461,17 @@ private fun DockActions(
         val round = if (options.isEmpty()) 1 else 2
         val labelled = maxWidth >= height * round + gap * (round + 1) + 100.dp + 55.dp + typeWidth
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
-            Box(
-                Modifier.size(height).clip(CircleShape).background(DockControl)
-                    .border(1.dp, DockControlEdge, CircleShape)
-                    .clickable(enabled = attachEnabled, role = Role.Button, onClick = onAttach)
-                    .semantics { contentDescription = "Attach image or file" },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Outlined.Add, null, Modifier.size(22.dp),
-                    tint = Color.White.copy(alpha = if (attachEnabled) 1f else .38f))
+            AttachMenu(attach) { open ->
+                Box(
+                    Modifier.size(height).clip(CircleShape).background(DockControl)
+                        .border(1.dp, DockControlEdge, CircleShape)
+                        .clickable(enabled = attachEnabled, role = Role.Button, onClick = open)
+                        .semantics { contentDescription = "Attach image or file" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.Add, null, Modifier.size(22.dp),
+                        tint = Color.White.copy(alpha = if (attachEnabled) 1f else .38f))
+                }
             }
             Row(
                 Modifier.height(height).clip(CircleShape).background(DockControl)

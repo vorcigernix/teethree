@@ -14,6 +14,9 @@ data class ConversationRun(
     val status: String,
     val prompt: String,
     val requestedAt: String,
+    /** Null for a run that never started, such as a queued message cancelled by a steer. */
+    val startedAt: String? = null,
+    val completedAt: String? = null,
 )
 
 data class QueuedMessage(
@@ -186,6 +189,8 @@ internal class ConversationHistoryReducer(
                     run.string("status"),
                     messages[run.string("userMessageId")]?.string("text").orEmpty(),
                     run.string("requestedAt"),
+                    run.nullableString("startedAt"),
+                    run.nullableString("completedAt"),
                 )
             },
             checkpoints.values

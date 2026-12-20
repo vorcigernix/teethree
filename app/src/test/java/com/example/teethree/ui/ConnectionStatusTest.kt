@@ -26,6 +26,24 @@ class ConnectionStatusTest {
     }
 
     @Test
+    fun aPhoneWaitingForApprovalAsksForItAtOnceAndKeepsAsking() {
+        val waiting = linkPhase(ConnectionStatus.Reconnecting, start, start, awaitingApproval = true)
+        assertEquals(LinkPhase.AwaitingApproval, waiting)
+        // Not "can't reach" after thirty seconds: the host answered, it is waiting for you.
+        assertEquals(
+            LinkPhase.AwaitingApproval,
+            linkPhase(ConnectionStatus.Reconnecting, start, start + 600_000, awaitingApproval = true),
+        )
+        assertTrue(waiting.offline)
+        assertEquals("Approve this phone on studio", statusLineText(waiting, "studio"))
+        // Once approved, the link is simply live.
+        assertEquals(
+            LinkPhase.Online,
+            linkPhase(ConnectionStatus.Connected, null, start, awaitingApproval = true),
+        )
+    }
+
+    @Test
     fun indicatorsOnlyMoveWhileATryIsInFlight() {
         val retrying = ConnectionStatus.Reconnecting
         // Moving while a try is out, resting once the next one is scheduled: the same in the

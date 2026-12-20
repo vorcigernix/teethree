@@ -1,9 +1,11 @@
 package com.example.teethree.data.auth
 
+import com.example.teethree.data.EnvironmentHttpException
 import com.example.teethree.data.SavedConnection
 import com.example.teethree.data.effectiveHttpBaseUrl
 import com.example.teethree.data.effectiveWsBaseUrl
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -25,13 +27,46 @@ class EnvironmentAuthorization(
 ) {
     private data class Cached(val identity: CloudIdentity, val connection: SavedConnection)
 
+    /**
+     * The newest token of a direct pairing this phone renewed, and the tokens that led to it. The
+     * saved pairing keeps its first token: the host renews any token of a live session, so the
+     * newest one only needs to stay in memory.
+     */
+    private class Renewed(
+        val first: String,
+        val later: List<String>,
+        val accessToken: String,
+        val expiresAt: Long,
+        val scopes: Set<String>,
+    ) {
+        fun holds(token: String) = token == accessToken || token == first || token in later
+
+        fun applyTo(connection: SavedConnection) =
+            connection.copy(accessToken = accessToken, expiresAt = expiresAt, scopes = scopes)
+    }
+
     private val lock = Mutex()
     private val cached = LinkedHashMap<String, Cached>()
+    private val renewed = LinkedHashMap<String, Renewed>()
+    private val renewalLocks = HashMap<String, Mutex>()
 
     suspend fun clear() {
         lock.withLock { cached.clear() }
+        synchronized(renewed) { renewed.clear() }
         directVerifier.clear()
     }
+
+    /**
+     * Proves this phone's key when it pairs with a host that renews key-bound sessions, or null
+     * when it can't sign. The proof is made before the one-time code is sent, so a phone that can't
+     * sign still has the code to pair with a plain token.
+     */
+    internal fun pairingProof(tokenUrl: String): String? =
+        try {
+            relay.signer.proof("POST", tokenUrl)
+        } catch (error: Exception) {
+            null
+        }
 
     suspend fun prepare(
         connection: SavedConnection,
@@ -39,7 +74,7 @@ class EnvironmentAuthorization(
     ): SavedConnection {
         if (connection.cloudAccountId == null) {
             directVerifier.verify(connection, force = forceDirectVerification)
-            return connection
+            return if (connection.tokenType == "DPoP") renewDirect(connection) else connection
         }
         val identity = relay.awaitIdentity()
         if (identity.accountId != connection.cloudAccountId)
@@ -97,15 +132,23 @@ class EnvironmentAuthorization(
                     .add("client_os", "Android")
                     .build()
             val response =
-                relay.http
-                    .cloudJson(
-                        Request.Builder()
-                            .url(target)
-                            .post(body)
-                            .header("DPoP", relay.signer.proof("POST", target.toString()))
-                            .build()
+                try {
+                    relay.http
+                        .cloudJson(
+                            Request.Builder()
+                                .url(target)
+                                .post(body)
+                                .header("DPoP", relay.signer.proof("POST", target.toString()))
+                                .build()
+                        )
+                        .requiredObject()
+                } catch (error: CloudHttpException) {
+                    if (error.reason != ConnectApprovalPending) throw error
+                    throw ConnectApprovalPendingException(
+                        host = descriptor.optionalString("label") ?: "the host",
+                        code = connectDeviceVerificationCode(relay.signer.thumbprint),
                     )
-                    .requiredObject()
+                }
             relay.assertIdentity(identity)
             if (response.requiredString("token_type") != "DPoP") invalidCloudResponse()
             val prepared =
@@ -132,6 +175,99 @@ class EnvironmentAuthorization(
             while (cached.size > 64) cached.remove(cached.keys.first())
             prepareTransport(prepared, connection, forceDirectVerification)
         }
+    }
+
+    /**
+     * A key-bound direct pairing lasts an hour at a time. Within a minute of the end, it trades
+     * its token for a fresh one at the host, which also keeps the 30-day session going. Requests
+     * for the same pairing share one renewal without waiting on other hosts.
+     */
+    private suspend fun renewDirect(connection: SavedConnection): SavedConnection {
+        val gate = synchronized(renewalLocks) { renewalLocks.getOrPut(connection.id) { Mutex() } }
+        return gate.withLock {
+            val known =
+                synchronized(renewed) { renewed[connection.id] }
+                    ?.takeIf { it.holds(connection.accessToken) }
+            val current = known?.applyTo(connection) ?: connection
+            if (current.expiresAt - 60_000 > now()) return@withLock current
+            val base = connection.effectiveHttpBaseUrl
+            beforeHttpAccess(base)
+            val response = directRenewal(endpointUrl(base, "/oauth/token"), current.accessToken)
+            val next =
+                Renewed(
+                    first = known?.first ?: connection.accessToken,
+                    later =
+                        (known?.later.orEmpty() + current.accessToken)
+                            .distinct()
+                            .filter { it != (known?.first ?: connection.accessToken) }
+                            .takeLast(64),
+                    accessToken = response.requiredString("access_token"),
+                    expiresAt =
+                        now() +
+                            response.positiveLong("expires_in").coerceAtMost(315_360_000) * 1_000,
+                    scopes =
+                        response
+                            .optionalString("scope")
+                            ?.split(Regex("\\s+"))
+                            ?.filter(String::isNotEmpty)
+                            ?.toSet()
+                            ?: current.scopes,
+                )
+            synchronized(renewed) {
+                renewed[connection.id] = next
+                while (renewed.size > 64) renewed.remove(renewed.keys.first())
+            }
+            next.applyTo(connection)
+        }
+    }
+
+    private suspend fun directRenewal(target: okhttp3.HttpUrl, accessToken: String): JsonObject {
+        val body =
+            FormBody.Builder()
+                .add("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange")
+                .add("subject_token", accessToken)
+                .add("subject_token_type", "urn:ietf:params:oauth:token-type:access_token")
+                .add("requested_token_type", "urn:ietf:params:oauth:token-type:access_token")
+                .build()
+        val response =
+            try {
+                relay.http
+                    .cloudJson(
+                        Request.Builder()
+                            .url(target)
+                            .post(body)
+                            .header("DPoP", relay.signer.proof("POST", target.toString()))
+                            .build()
+                    )
+                    .requiredObject()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: CloudHttpException) {
+                throw when {
+                    // A refused proof isn't a lost pairing: the clock or the network path is off.
+                    error.dpopFailureReason == "time_window" ->
+                        IOException(
+                            "This phone's clock is out of sync, so the environment refused to renew its pairing. Enable automatic date and time."
+                        )
+                    error.dpopFailureReason != null ->
+                        IOException("The environment refused this phone's renewal proof.")
+                    error.status in 400..499 ->
+                        EnvironmentHttpException(
+                            401,
+                            "This pairing has ended. Pair with the environment again.",
+                        )
+                    else ->
+                        EnvironmentHttpException(
+                            error.status,
+                            "The environment could not renew this pairing (HTTP ${error.status}).",
+                        )
+                }
+            } catch (error: IOException) {
+                throw IOException("Could not reach the environment to renew this pairing.")
+            }
+        if (response.optionalString("token_type") != "DPoP")
+            throw IOException("The environment returned an invalid access token.")
+        return response
     }
 
     private suspend fun prepareTransport(
@@ -232,7 +368,7 @@ class EnvironmentAuthorization(
     }
 
     suspend fun renew(connection: SavedConnection) {
-        if (connection.cloudAccountId == null) return
+        if (connection.cloudAccountId == null && connection.tokenType != "DPoP") return
         var expiry = prepare(connection).expiresAt
         while (currentCoroutineContext().isActive) {
             delay((expiry - now() - 60_000).coerceAtLeast(5_000))
@@ -242,6 +378,7 @@ class EnvironmentAuthorization(
                 } catch (error: IOException) {
                     if (error is CloudHttpException && error.status in setOf(401, 403, 404))
                         throw error
+                    if (error is EnvironmentHttpException && error.status in 400..499) throw error
                     if (now() >= expiry) throw error
                     delay(5_000)
                     continue
@@ -255,7 +392,7 @@ class EnvironmentAuthorization(
     }
 
     suspend fun linkLocal(connection: SavedConnection, liveActivitiesEnabled: Boolean = false) {
-        require(connection.tokenType == "Bearer" && connection.cloudAccountId == null) {
+        require(connection.tokenType in setOf("Bearer", "DPoP") && connection.cloudAccountId == null) {
             "Link an environment using its directly paired connection."
         }
         require("relay:write" in connection.scopes) {

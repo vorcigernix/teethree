@@ -412,7 +412,7 @@ fun AdvancedSettingsScreen(
                         .filter {
                             it.page == page &&
                                 (projectId == null || it.projectScoped) &&
-                                (it.capability == null || tools.capability(it.capability))
+                                tools.offers(it)
                         }
                         .forEach { setting ->
                             val managed = tools.settingManagedReason(setting, projectId)

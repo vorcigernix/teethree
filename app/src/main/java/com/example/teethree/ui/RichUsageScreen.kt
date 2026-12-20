@@ -254,7 +254,10 @@ fun RichUsageScreen(
                         )
                     }
                 }
-                if (limits.accounts.isEmpty())
+                items(limits.quotaSources, key = { "quota:${it.key}" }) { source ->
+                    QuotaSourceCard(source)
+                }
+                if (limits.accounts.isEmpty() && limits.quotaSources.isEmpty())
                     item {
                         Text(
                             "No subscription limits reported. Connect a supported provider account and refresh."
@@ -478,6 +481,36 @@ private fun UsageBreakdownRow(label: String, value: UsageBreakdown, tokens: Bool
             "${value.records} records${if (value.unpricedRecords > 0) " · ${value.unpricedRecords} unpriced" else ""}",
             style = MaterialTheme.typography.bodySmall,
         )
+    }
+}
+
+/** A user-hosted quota source: its accounts and their windows, as the source reports them. */
+@Composable
+private fun QuotaSourceCard(source: NativeQuotaSource) {
+    Card {
+        Column(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(source.label, style = MaterialTheme.typography.titleMedium)
+            if (source.checkedAt.isNotBlank())
+                Text("Checked ${usageDate(source.checkedAt)}", style = MaterialTheme.typography.bodySmall)
+            source.accounts.forEach { account ->
+                Text(account.label, style = MaterialTheme.typography.titleSmall)
+                if (account.windows.isEmpty())
+                    Text("No limits reported.", style = MaterialTheme.typography.bodySmall)
+                account.windows.forEach { window ->
+                    Text("${window.label} · ${window.remaining}% left")
+                    MeterLine(
+                        progress = { window.remaining / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    window.resetsAt?.let {
+                        Text("Resets ${usageDate(it)}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
     }
 }
 

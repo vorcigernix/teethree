@@ -1,5 +1,7 @@
 package com.example.teethree.ui
 
+import android.content.ClipboardManager
+import android.content.ClipData
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -75,6 +77,10 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.material.icons.outlined.PhonelinkLock
+import androidx.compose.material.icons.outlined.ContentCopy
 import com.example.teethree.data.ConnectionStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -91,10 +97,12 @@ enum class LinkPhase {
     /** Connected; catching up on what the agents did meanwhile. Usually under a second. */
     Syncing,
     /** Still not connected after [UnreachableAfterMs], or nothing left to retry on its own. */
-    Unreachable;
+    Unreachable,
+    /** The host approves new T3 Connect devices and is waiting for someone to approve this one. */
+    AwaitingApproval;
 
     val offline: Boolean
-        get() = this == Connecting || this == Unreachable
+        get() = this == Connecting || this == Unreachable || this == AwaitingApproval
 }
 
 internal const val UnreachableAfterMs = 30_000L
@@ -104,9 +112,12 @@ internal fun linkPhase(
     offlineSince: Long?,
     now: Long,
     syncing: Boolean = false,
+    awaitingApproval: Boolean = false,
 ): LinkPhase =
     when {
         status == ConnectionStatus.Connected -> if (syncing) LinkPhase.Syncing else LinkPhase.Online
+        // Asks again every few seconds until someone approves it, however long that takes.
+        awaitingApproval -> LinkPhase.AwaitingApproval
         // Nothing left to retry on its own (access revoked, environment gone).
         status == ConnectionStatus.Disconnected -> LinkPhase.Unreachable
         offlineSince == null || now - offlineSince < UnreachableAfterMs -> LinkPhase.Connecting
@@ -132,6 +143,8 @@ internal data class LinkInfo(
     val offlineSince: Long? = null,
     val lastLiveAt: Long? = null,
     val nextRetryAt: Long? = null,
+    /** The code the host shows next to this phone while it waits for approval. */
+    val approvalCode: String? = null,
     /** Connected, but the first snapshot of threads hasn't arrived yet. */
     val syncing: Boolean = false,
     val queued: Int = 0,
@@ -159,7 +172,7 @@ internal class LinkUi(retry: () -> Unit, help: () -> Unit) {
         internal set
 
     val phase: LinkPhase
-        get() = linkPhase(info.status, info.offlineSince, now, info.syncing)
+        get() = linkPhase(info.status, info.offlineSince, now, info.syncing, info.approvalCode != null)
 
     /** A connection attempt is in flight; see [linkAttempting]. */
     val attempting: Boolean
@@ -210,6 +223,7 @@ internal fun statusLineText(phase: LinkPhase, host: String): String? =
         LinkPhase.Connecting -> "Connecting to $host…"
         LinkPhase.Syncing -> "Syncing…"
         LinkPhase.Unreachable -> "Can't reach $host"
+        LinkPhase.AwaitingApproval -> "Approve this phone on $host"
     }
 
 /**
@@ -241,6 +255,8 @@ internal fun ConnectionStatusLine(
         when {
             phase == LinkPhase.Online -> StatusLine.Normal
             phase == LinkPhase.Syncing -> if (waited) StatusLine.Syncing else StatusLine.Normal
+            // A call for you, so it shows at once rather than after the usual quiet wait.
+            phase == LinkPhase.AwaitingApproval -> StatusLine.Approval
             waiting -> if (phase == LinkPhase.Unreachable) StatusLine.Unreachable else StatusLine.Connecting
             savedAt != null -> StatusLine.Saved
             else -> StatusLine.Normal
@@ -266,7 +282,7 @@ internal fun ConnectionStatusLine(
                     maxLines = 1,
                 )
             else -> {
-                val unreachable = shown == StatusLine.Unreachable
+                val unreachable = shown == StatusLine.Unreachable || shown == StatusLine.Approval
                 Row(
                     if (unreachable)
                         Modifier.clickable(onClickLabel = "Connection help", role = Role.Button) {
@@ -291,6 +307,7 @@ internal fun ConnectionStatusLine(
                         when (shown) {
                             StatusLine.Syncing -> "Syncing…"
                             StatusLine.Unreachable -> "Can't reach ${link.info.host}"
+                            StatusLine.Approval -> "Approve this phone on ${link.info.host}"
                             else -> "Connecting to ${link.info.host}…"
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -301,7 +318,8 @@ internal fun ConnectionStatusLine(
                     )
                     if (unreachable)
                         Text(
-                            "· Retry",
+                            if (shown == StatusLine.Approval) "· ${link.info.approvalCode.orEmpty()}"
+                            else "· Retry",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
                             color = Energy.RoseInk,
@@ -313,7 +331,7 @@ internal fun ConnectionStatusLine(
     }
 }
 
-private enum class StatusLine { Normal, Saved, Connecting, Syncing, Unreachable }
+private enum class StatusLine { Normal, Saved, Connecting, Syncing, Unreachable, Approval }
 
 private val EmphasizedDecelerate = androidx.compose.animation.core.CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 
@@ -329,6 +347,7 @@ internal fun HostIndicator(onClick: () -> Unit, modifier: Modifier = Modifier, l
             LinkPhase.Connecting -> "connecting"
             LinkPhase.Syncing -> "syncing"
             LinkPhase.Unreachable -> "can't reach it"
+            LinkPhase.AwaitingApproval -> "waiting for approval"
         }
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(
@@ -353,8 +372,11 @@ internal fun HostIndicator(onClick: () -> Unit, modifier: Modifier = Modifier, l
                 // The ring turns only while a try is in flight; between tries the dot rests.
                 val attempting = rememberLinkAttempting()
                 val dot by animateColorAsState(
-                    if (phase == LinkPhase.Online) T3Colors.success
-                    else MaterialTheme.colorScheme.outline,
+                    when (phase) {
+                        LinkPhase.Online -> T3Colors.success
+                        LinkPhase.AwaitingApproval -> Energy.RoseInk
+                        else -> MaterialTheme.colorScheme.outline
+                    },
                     tween(250),
                     label = "host-dot",
                 )
@@ -488,6 +510,11 @@ internal fun ConnectionHelpSheet(
         sheetState = sheet,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
+        val approvalCode = info.approvalCode
+        if (phase == LinkPhase.AwaitingApproval && approvalCode != null) {
+            ApprovalHelp(info.host, approvalCode, info.nextRetryAt, now, onSwitchHost)
+            return@ModalBottomSheet
+        }
         Column(
             Modifier.fillMaxWidth()
                 .padding(horizontal = 24.dp)
@@ -617,5 +644,118 @@ internal fun ConnectionHelpSheet(
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
         }
+    }
+}
+
+/**
+ * The host approves new T3 Connect devices before they connect. Shows this phone's code, large,
+ * with the two ways to approve it; the phone keeps asking and the sheet closes once it's in.
+ */
+@Composable
+private fun ApprovalHelp(
+    host: String,
+    code: String,
+    nextRetryAt: Long?,
+    now: Long,
+    onSwitchHost: () -> Unit,
+) {
+    val context = LocalContext.current
+    val command = "t3 auth connect-device approve $code"
+    Column(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = 24.dp)
+            .testTag("connection-approval"),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(
+                Modifier.size(48.dp)
+                    .background(Energy.RoseInk.copy(alpha = .16f), RoundedCornerShape(24.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Outlined.PhonelinkLock, null, tint = Energy.RoseInk)
+            }
+            Text("Approve this phone on $host", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "$host asks to approve new devices before they connect through T3 Connect. " +
+                    "This phone keeps asking and gets in as soon as someone approves it.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    "This phone's code",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    code,
+                    Modifier.testTag("approval-code"),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 3.sp,
+                )
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                "On a device already connected to $host, open Settings > Sharing & access and " +
+                    "approve the device showing this code.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                "Or run this on $host:",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                command,
+                Modifier.fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(
+                onClick = {
+                    context
+                        .getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("Approve command", command))
+                },
+                modifier = Modifier.weight(1f).height(48.dp),
+            ) {
+                Icon(Icons.Outlined.ContentCopy, null, Modifier.size(20.dp))
+                Spacer(Modifier.size(8.dp))
+                Text("Copy command")
+            }
+            FilledTonalButton(
+                onClick = onSwitchHost,
+                modifier = Modifier.weight(1f).height(48.dp),
+            ) {
+                Icon(Icons.Outlined.SwapHoriz, null, Modifier.size(20.dp))
+                Spacer(Modifier.size(8.dp))
+                Text("Switch host")
+            }
+        }
+        Text(
+            if (nextRetryAt != null) "Asking again in ${elapsedShort(nextRetryAt - now + 999)}"
+            else "Asking now…",
+            Modifier.fillMaxWidth().padding(bottom = 16.dp),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
     }
 }

@@ -182,8 +182,17 @@ fun ChatScreen(
     bookmarked: Boolean = false,
     onBookmark: (() -> Unit)? = null,
     readDraft: () -> ComposerDraft = { draft },
+    /** What the agent guesses you'll ask next, while its run is the latest to have completed. */
+    suggestion: com.example.teethree.data.PromptSuggestion? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    // A message sent while there's a suggestion moves past it: it doesn't come back for that
+    // run, even before the host reports the new one.
+    var sentOverSuggestion by rememberSaveable(thread.id) { mutableStateOf<String?>(null) }
+    val send: () -> Unit = {
+        suggestion?.let { sentOverSuggestion = it.runId }
+        onSend()
+    }
     // "Review diff": what one run's checkpoint saved, loaded when asked for. The one on screen
     // survives a rotation, since turning the phone is how wide lines get read; the patch itself
     // is too large to keep, so it is loaded again.
@@ -244,7 +253,8 @@ fun ChatScreen(
     val supervise = LocalSupervision.current
     val inputMode = LocalComposerInputMode.current
     val composerEditable =
-        !thread.archived && !com.example.teethree.data.providerManagedChild(thread)
+        !thread.archived && !com.example.teethree.data.providerManagedChild(thread) &&
+            thread.handoff?.readsOnly != true
     val conversation =
         rememberVoiceConversation(
             thread,
@@ -255,7 +265,7 @@ fun ChatScreen(
             canAnswer = (canOperate || canQueue) && !busy,
             offlineHost = if (connected) null else LocalLink.current?.info?.host ?: "the desktop",
             onRespond = onRespond,
-            onSend = onSend,
+            onSend = send,
             onDraftChange = onDraftChange,
         )
     val voice = conversation.voice
@@ -495,7 +505,9 @@ fun ChatScreen(
         val compactDock = LocalClientAppearance.current.compactChats || pendingRequests.isNotEmpty()
         // In voice mode the first request takes the composer's place, as one sheet with the mic
         // beside its choices. Typing users keep the keyboard composer and see it in the chat.
-        val dockRequest = pendingRequests.firstOrNull()?.takeIf { inputMode.voice && composerEditable }
+        // A card with its own form (a secret, a move) stays in the conversation, not the voice dock.
+        val dockRequest =
+            pendingRequests.firstOrNull()?.takeIf { it.card == null && inputMode.voice && composerEditable }
         val respondable: (com.example.teethree.data.RuntimeRequest) -> Boolean = { request ->
             (canOperate || canQueue) && !busy && request.canRespond &&
                 pendingReplies.none { it.request.id == request.id }
@@ -521,6 +533,8 @@ fun ChatScreen(
                     ownRun, activeAgents, thread.backgroundWorkLabel(), canStop,
                     showStop = canStop || !com.example.teethree.data.providerManagedChild(thread),
                 )
+                // Changes each time the work moves on, so the live surfaces' light surges with it.
+                val pulse = if (running) workPulse(timeline) else null
                 // What a message sent now does to a run in progress: the words have to match it.
                 val steers = steersFollowUps && thread.activeRunId != null
                 // The voice sheet leads with the live step itself. Without it (the keyboard
@@ -534,22 +548,34 @@ fun ChatScreen(
                     if (pendingRequests.isNotEmpty())
                         RunningPill(canStop, onStop, active = false, subagents = activeAgents, modifier = lifted)
                     else if (!stepInSheet)
-                        LiveStepBar(
-                            timeline, step, onStop,
-                            // While you dictate there is no room for the tray; its count is in the step line.
-                            agents.takeIf { !voice.listening }.orEmpty(), trayRows, subagentAsking, onOpenSubagent, lifted,
-                        )
+                        androidx.compose.runtime.CompositionLocalProvider(LocalLightPulse provides pulse) {
+                            LiveStepBar(
+                                timeline, step, onStop,
+                                // While you dictate there is no room for the tray; its count is in the step line.
+                                agents.takeIf { !voice.listening }.orEmpty(), trayRows, subagentAsking, onOpenSubagent, lifted,
+                            )
+                        }
                 }
+                thread.handoff?.let { HandoffBanner(thread.id, it) }
                 androidx.compose.runtime.CompositionLocalProvider(
                     LocalCompactDock provides compactDock,
                     LocalDockScrolling provides timelineList.isScrollInProgress,
+                    // The composer sheet leads with the live step, so its light follows the work too.
+                    LocalLightPulse provides pulse,
                 ) {
+                    // The agent's guess at your next message, while nothing else claims the
+                    // composer: no run, no request waiting, and a message you could send now.
+                    val offered = suggestion?.takeIf {
+                        it.runId != sentOverSuggestion && connected && canOperate && composerEditable &&
+                            !busy && !running && thread.activeRunId == null && pendingRequests.isEmpty()
+                    }
                     TaskComposer(
                         draft = draft,
                         editorKey = thread.id,
                         readDraft = readDraft,
                         onDraftChange = onDraftChange,
-                        onSubmit = onSend,
+                        onSubmit = send,
+                        suggestion = offered?.text,
                         onAttach = onAttach,
                         onRemoveAttachment = onRemoveAttachment,
                         editable = composerEditable,
@@ -581,6 +607,8 @@ fun ChatScreen(
                             if (com.example.teethree.data.providerManagedChild(thread))
                                 "Reply in the parent conversation"
                             else if (thread.archived) "Archived conversation"
+                            else if (thread.handoff?.state == "departed") "Moved to ${thread.handoff.label}"
+                            else if (thread.handoff?.readsOnly == true) "Moving to ${thread.handoff.label}…"
                             // What the field promises is what the message will do.
                             else if (connected && steers) "Reply, or steer the agent…"
                             else if (connected && thread.activeRunId != null) "Reply · heard when this run ends"
@@ -897,6 +925,23 @@ private data class LiveStepState(
 )
 
 /**
+ * The steps of the current turn, the same ones the thread counts: everything since your last
+ * message except replies, the plan (a to-do list) and the changes (a checkpoint).
+ */
+private fun liveSteps(timeline: List<TimelineItem>): List<TimelineItem> {
+    val lastUser = timeline.indexOfLast { it.type == "user" && !it.steer }
+    return timeline.drop(lastUser + 1).filter { it.type !in NotSteps }
+}
+
+private val NotSteps = setOf("user", "assistant", "todo_list", "checkpoint")
+
+/** Changes each time the agent's work moves on: a new step, or it starts or stops writing a reply. */
+private fun workPulse(timeline: List<TimelineItem>): Int {
+    val writing = timeline.lastOrNull()?.let { it.type == "assistant" && it.streaming } == true
+    return liveSteps(timeline).size * 2 + if (writing) 1 else 0
+}
+
+/**
  * The live step above the composer while the task works: violet resin that names what is going
  * on right now, with Stop at hand.
  */
@@ -907,9 +952,7 @@ private fun LiveStepRow(
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val lastUser = timeline.indexOfLast { it.type == "user" && !it.steer }
-    // The same steps the thread counts: a to-do list is the plan and a checkpoint the changes.
-    val steps = timeline.drop(lastUser + 1).filter { it.type !in setOf("user", "assistant", "todo_list", "checkpoint") }
+    val steps = liveSteps(timeline)
     val latest = steps.lastOrNull()?.let { item ->
         val (verb, detail) = stepLabel(item)
         listOfNotNull(verb.takeIf { it.isNotBlank() }, detail).joinToString(" ")

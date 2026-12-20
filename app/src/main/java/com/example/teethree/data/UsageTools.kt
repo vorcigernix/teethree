@@ -154,6 +154,17 @@ data class NativeUsageLimits(
     val accounts: List<NativeLimitAccount>,
     val notices: List<String>,
     val externalLinks: Map<String, String>,
+    /** User-hosted HTTP sources: accounts with windows of their own, not tied to a provider. */
+    val quotaSources: List<NativeQuotaSource> = emptyList(),
+)
+
+data class NativeQuotaAccount(val id: String, val label: String, val windows: List<NativeLimitWindow>)
+
+data class NativeQuotaSource(
+    val key: String,
+    val label: String,
+    val checkedAt: String,
+    val accounts: List<NativeQuotaAccount>,
 )
 
 class UsageTools(private val repository: T3Repository) {
@@ -607,6 +618,7 @@ internal fun collectNativeUsageLimits(configs: Map<String, JsonObject>): NativeU
     val reports = mutableListOf<Report>()
     val notices = mutableListOf<String>()
     val links = linkedMapOf<String, String>()
+    val quotaSources = linkedMapOf<String, NativeQuotaSource>()
     configs.forEach { (environment, config) ->
         config
             .array("providers")
@@ -620,7 +632,18 @@ internal fun collectNativeUsageLimits(configs: Map<String, JsonObject>): NativeU
             .mapNotNull { it as? JsonObject }
             .forEach { source ->
                 source.nullableString("error")?.let { notices += "${source.string("label")}: $it" }
-                if (source.array("accounts").isEmpty() && source.nullableString("error") == null)
+                val quota = nativeQuotaSource(environment, source)
+                if (quota != null) {
+                    // The same hub seen from several environments: its freshest report.
+                    val seen = quotaSources[quota.key]
+                    if (seen == null || usageInstant(seen.checkedAt) < usageInstant(quota.checkedAt))
+                        quotaSources[quota.key] = quota
+                }
+                if (
+                    source.array("accounts").isEmpty() &&
+                        quota == null &&
+                        source.nullableString("error") == null
+                )
                     notices += "${source.string("label")}: No accounts reported."
                 source
                     .array("accounts")
@@ -655,26 +678,7 @@ internal fun collectNativeUsageLimits(configs: Map<String, JsonObject>): NativeU
             raw.nullableString("displayName")
                 ?: if (report.provider) raw.string("driver")
                 else raw.string("id").removeSuffix(".json")
-        val windows =
-            limits.array("windows").mapNotNull { entry ->
-                val window = entry as? JsonObject ?: return@mapNotNull null
-                val used =
-                    (window["usedPercent"] as? JsonPrimitive)?.doubleOrNull?.takeIf {
-                        it.isFinite() && it in 0.0..100.0
-                    } ?: return@mapNotNull null
-                if (window.string("kind") !in setOf("session", "weekly", "monthly", "other"))
-                    return@mapNotNull null
-                NativeLimitWindow(
-                    window.string("id"),
-                    window.string("kind"),
-                    window.string("label"),
-                    used,
-                    window.nullableString("resetsAt"),
-                    (window["windowDurationMins"] as? JsonPrimitive)?.longOrNull?.takeIf {
-                        it >= 0
-                    },
-                )
-            }
+        val windows = limits.array("windows").mapNotNull(::nativeLimitWindow)
         if (unavailable != null || windows.isEmpty()) {
             if (unavailable?.string("reason") != "unsupported")
                 notices +=
@@ -744,5 +748,69 @@ internal fun collectNativeUsageLimits(configs: Map<String, JsonObject>): NativeU
             redeemInput = redeem?.redeemInput,
         )
     }
-    return NativeUsageLimits(accounts, notices.distinct(), links)
+    return NativeUsageLimits(accounts, notices.distinct(), links, quotaSources.values.toList())
 }
+
+private fun nativeLimitWindow(entry: JsonElement): NativeLimitWindow? {
+    val window = entry as? JsonObject ?: return null
+    val used =
+        (window["usedPercent"] as? JsonPrimitive)?.doubleOrNull?.takeIf {
+            it.isFinite() && it in 0.0..100.0
+        } ?: return null
+    if (window.string("kind") !in setOf("session", "weekly", "monthly", "other")) return null
+    return NativeLimitWindow(
+        window.string("id"),
+        window.string("kind"),
+        window.string("label"),
+        used,
+        window.nullableString("resetsAt"),
+        (window["windowDurationMins"] as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 },
+    )
+}
+
+/** A source that reports only its own quota accounts, as a user-hosted HTTP source does. */
+internal fun nativeQuotaSource(environment: String, source: JsonObject): NativeQuotaSource? {
+    val accounts =
+        source.array("quotaAccounts").mapNotNull { entry ->
+            val account = entry as? JsonObject ?: return@mapNotNull null
+            val id = account.string("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            NativeQuotaAccount(
+                id,
+                account.string("label").ifBlank { id },
+                account.array("windows").mapNotNull(::nativeLimitWindow),
+            )
+        }
+    if (accounts.isEmpty()) return null
+    return NativeQuotaSource(
+        quotaSourceKey(environment, source),
+        source.string("label").ifBlank { "Quota source" },
+        source.string("checkedAt"),
+        accounts,
+    )
+}
+
+/**
+ * A hub on the network is the same hub from every environment that reads it; one on loopback
+ * is each machine's own.
+ */
+private fun quotaSourceKey(environment: String, source: JsonObject): String {
+    val endpoint = source.nullableString("endpoint")
+    val host =
+        endpoint
+            ?.let { QuotaHost.find(it)?.groupValues?.get(1) }
+            ?.lowercase()
+            ?.trimEnd('.')
+    val local =
+        host == null ||
+            host == "localhost" ||
+            host.endsWith(".localhost") ||
+            host.startsWith("127.") ||
+            host == "0.0.0.0" ||
+            host == "[::1]" ||
+            host == "[::]" ||
+            host.startsWith("[::ffff:127.") ||
+            host.startsWith("[::ffff:7f")
+    return if (endpoint != null && !local) endpoint else "$environment:${source.string("id")}"
+}
+
+private val QuotaHost = Regex("^https?://(\\[[\\da-fA-F:.]+]|[^:/?#@]+)(?::\\d+)?(?:/|$)")
