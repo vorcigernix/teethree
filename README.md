@@ -20,10 +20,10 @@ agents, answer them, and start new tasks from your phone, mostly by talking to i
   <img src="docs/screenshots/listening.png" width="185" alt="Listening: the transcript and waveform on a violet resin sheet, with the rest of the screen dimmed">
   <img src="docs/screenshots/keyboard-dark.png" width="185" alt="Keyboard composer in dark mode">
   <img src="docs/screenshots/inbox.png" width="185" alt="Inbox: only the chats waiting on you">
-  <img src="docs/screenshots/settings.png" width="185" alt="Settings">
+  <img src="docs/screenshots/settings.png" width="185" alt="Settings: the active connection, with each row's value beside it, such as how much of each subscription is left">
 </p>
 
-These screenshots show the app with demo conversations on an emulator. The interface is a quiet near-black, and colour marks what is happening. A request waiting on you is rose resin, a running agent or a listening mic is violet, and the composer sheet you talk to is a deep, still violet. Resin is a fine lattice of dots over a dark middle. While something is going on, light gathers at its edges, a slow sweep runs through the dots and a bright arc circles the rim, surging ahead each time the agent moves on to a new step. A short, soft halo spills onto the screen behind (a runtime shader on Android 13 and later). All of it dims and goes still once the action ends.
+These screenshots show the app with demo data. The interface is a quiet near-black, and colour marks what is happening. A request waiting on you is rose resin, a running agent or a listening mic is violet, and the composer sheet you talk to is a deep, still violet. Resin is a fine lattice of dots over a dark middle. While something is going on, light gathers at its edges, a slow sweep runs through the dots and a bright arc circles the rim, surging ahead each time the agent moves on to a new step. A short, soft halo spills onto the screen behind (a runtime shader on Android 13 and later). All of it dims and goes still once the action ends.
 
 ## What it does
 
