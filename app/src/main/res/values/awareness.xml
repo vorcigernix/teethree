@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 <string name="usage_widget_label">Subscription Usage</string>
-<string name="usage_widget_description">Codex and Claude subscription limits from your connected environments.</string>
+<string name="usage_widget_description">Subscription limits from your connected environments, for every provider that reports them.</string>
 <string name="usage_widget_empty">Tap to connect in teethree</string>
 <color name="widget_surface">@android:color/system_neutral1_50</color>
 <color name="widget_foreground">@android:color/system_neutral1_900</color>

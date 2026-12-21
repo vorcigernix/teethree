@@ -4,6 +4,7 @@ import com.example.teethree.data.array
 import com.example.teethree.data.bool
 import com.example.teethree.data.nullableString
 import com.example.teethree.data.obj
+import com.example.teethree.data.providerDriverLabel
 import com.example.teethree.data.string
 import java.time.Instant
 import java.time.ZoneId
@@ -27,7 +28,20 @@ data class UsageProvider(
     val windows: List<UsageWindow>,
     val expiresAt: Long,
     val totalWindows: Int,
+    /** The provider's driver, for its colour. Empty in snapshots saved before it was kept. */
+    val driver: String = "",
 )
+
+/** [UsageProvider.driver], or for an older saved snapshot the driver its name stood for. */
+internal val UsageProvider.inkDriver: String
+    get() =
+        driver.ifEmpty {
+            when (name) {
+                "Codex" -> "codex"
+                "Claude" -> "claudeAgent"
+                else -> ""
+            }
+        }
 
 @Serializable
 data class UsageWindow(val kind: String, val label: String, val remaining: Int, val reset: String)
@@ -49,6 +63,10 @@ private data class LimitAccount(
     val windows: List<LimitWindow>,
 )
 
+/**
+ * The subscriptions every environment has: shown, if only to say no limits are available, as soon
+ * as they are set up. Any other provider shows once it reports limits of its own.
+ */
 private val subscriptionDrivers = listOf("codex", "claudeAgent")
 
 fun buildSubscriptionUsageSnapshot(
@@ -57,18 +75,21 @@ fun buildSubscriptionUsageSnapshot(
 ): SubscriptionUsageSnapshot {
     val configured = mutableSetOf<String>()
     val reports = mutableListOf<LimitAccount>()
+    // What the environment calls each provider; the driver's usual name otherwise.
+    val names = mutableMapOf<String, String>()
     configs.forEach { (environmentId, config) ->
         config.array("providers").forEach providerLoop@{ raw ->
             val provider = raw as? JsonObject ?: return@providerLoop
             val driver = provider.string("driver")
             val limits = provider["usageLimits"] as? JsonObject
-            if (
-                driver !in subscriptionDrivers ||
-                    !provider.bool("enabled") ||
-                    !provider.bool("installed")
-            )
+            if (driver.isBlank() || !provider.bool("enabled") || !provider.bool("installed"))
                 return@providerLoop
-            if (limits?.obj("unavailable")?.string("reason") != "unsupported") configured += driver
+            provider.string("displayName").takeIf { it.isNotBlank() }?.let { names.putIfAbsent(driver, it) }
+            if (
+                driver in subscriptionDrivers &&
+                    limits?.obj("unavailable")?.string("reason") != "unsupported"
+            )
+                configured += driver
             if (provider.string("availability") == "unavailable") return@providerLoop
             parseLimitAccount(
                     provider,
@@ -104,14 +125,16 @@ fun buildSubscriptionUsageSnapshot(
             }
             .values
             .map { group -> group.maxBy(LimitAccount::checkedAt) }
+    // Codex and Claude first, where they have always been; then the rest as they were found.
+    val drivers = (subscriptionDrivers + accounts.map(LimitAccount::driver)).distinct()
     val providers =
-        subscriptionDrivers
+        drivers
             .filter { it in configured || accounts.any { account -> account.driver == it } }
             .map { driver ->
                 val pool = accounts.filter { it.driver == driver }
-                val name = if (driver == "codex") "Codex" else "Claude"
+                val name = names[driver] ?: providerDriverLabel(driver)
                 if (pool.isEmpty())
-                    return@map UsageProvider(name, "No limits available", emptyList(), 0L, 0)
+                    return@map UsageProvider(name, "No limits available", emptyList(), 0L, 0, driver)
                 val windows = linkedMapOf<String, MutableList<Pair<LimitAccount, LimitWindow>>>()
                 pool.forEach { account ->
                     account.windows.forEach { reported ->
@@ -155,7 +178,7 @@ fun buildSubscriptionUsageSnapshot(
                         .distinct()
                         .sortedBy(UsageWindow::remaining)
                 if (expiry <= now)
-                    UsageProvider(name, "Open teethree to refresh", emptyList(), 0L, 0)
+                    UsageProvider(name, "Open teethree to refresh", emptyList(), 0L, 0, driver)
                 else
                     UsageProvider(
                         name,
@@ -164,6 +187,7 @@ fun buildSubscriptionUsageSnapshot(
                         selected,
                         expiry,
                         windows.size,
+                        driver,
                     )
             }
     return SubscriptionUsageSnapshot(accounts.minOfOrNull(LimitAccount::checkedAt) ?: 0L, providers)
@@ -175,7 +199,7 @@ private fun parseLimitAccount(
     fallback: String,
 ): LimitAccount? {
     val driver = value.string("driver")
-    if (driver !in subscriptionDrivers) return null
+    if (driver.isBlank()) return null
     val limits = value["usageLimits"] as? JsonObject ?: return null
     if (limits["unavailable"] is JsonObject) return null
     val checked = parseUsageInstant(limits.string("checkedAt")) ?: return null

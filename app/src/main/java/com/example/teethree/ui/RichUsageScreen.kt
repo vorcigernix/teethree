@@ -31,6 +31,9 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.RocketLaunch
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Icon
@@ -1011,15 +1014,27 @@ private fun UsageHistoryChart(periods: List<UsagePeriod>, tokens: Boolean, zone:
     }
 }
 
-/** A provider's colour on meters and badges: violet for Codex, cyan for Claude. */
+/**
+ * A provider's colour on meters and badges: violet for Codex, cyan for Claude, blue for
+ * Antigravity. Any other provider keeps one of three more hues, the same one every time.
+ */
 @Composable
-internal fun usageProviderInk(driver: String): Color =
-    when (driver) {
+internal fun usageProviderInk(driver: String): Color {
+    val dark = darkFramework()
+    val blue = if (dark) Color(0xFF8AB4F8) else Color(0xFF1F5FBF)
+    val peach = if (dark) Color(0xFFF4B183) else Color(0xFFA8521C)
+    val lilac = if (dark) Color(0xFFE2A8F5) else Color(0xFF8A3BA3)
+    return when (driver) {
+        "" -> MaterialTheme.colorScheme.onSurfaceVariant
         "codex" -> runningInk()
         "claude",
         "claudeAgent" -> accentInk()
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+        "antigravity" -> blue
+        "opencode" -> peach
+        "cursor" -> lilac
+        else -> listOf(blue, peach, lilac)[Math.floorMod(driver.hashCode(), 3)]
     }
+}
 
 /** A meter's fill: green while untouched, rose once nearly used up, the provider's colour between. */
 @Composable
@@ -1032,10 +1047,13 @@ internal fun usageMeterInk(driver: String, remaining: Int): Color =
 
 internal fun usageProviderIcon(driver: String): ImageVector =
     when (driver) {
+        "" -> Icons.Outlined.AccountCircle
         "codex" -> Icons.Outlined.AutoAwesome
         "claude",
         "claudeAgent" -> Icons.Outlined.Bolt
-        else -> Icons.Outlined.AccountCircle
+        "antigravity" -> Icons.Outlined.RocketLaunch
+        "opencode" -> Icons.Outlined.Code
+        else -> Icons.Outlined.SmartToy
     }
 
 /** A limit: what it is and how much is left, its meter, and a quiet line under it. */
@@ -1139,17 +1157,7 @@ private fun usageTokenText(value: Long): String =
 private fun usagePercent(count: Long, total: Long) =
     "%.1f%%".format(if (total > 0) count * 100.0 / total else 0.0)
 
-private fun usageDriverLabel(value: String) =
-    when (value) {
-        "codex" -> "Codex"
-        "claude",
-        "claudeAgent" -> "Claude"
-        "cursor" -> "Cursor"
-        "opencode" -> "OpenCode"
-        "antigravity" -> "Antigravity"
-        "grok" -> "Grok"
-        else -> value.replaceFirstChar { it.uppercase() }
-    }
+private fun usageDriverLabel(value: String) = providerDriverLabel(value)
 
 private fun usageDate(value: String): String = runCatching {
     DateTimeFormatter.ofPattern("MMM d, HH:mm")

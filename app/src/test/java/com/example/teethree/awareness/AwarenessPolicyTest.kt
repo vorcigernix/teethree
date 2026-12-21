@@ -158,6 +158,31 @@ class AwarenessPolicyTest {
         assertEquals(2, provider.totalWindows)
     }
 
+    @Test
+    fun widgetListsEveryProviderThatReportsLimitsAfterCodexAndClaude() {
+        val config =
+            Json.parseToJsonElement(
+                    """{"providers":[
+                    {"instanceId":"agy","driver":"antigravity","displayName":"Antigravity","enabled":true,"installed":true,"auth":{"email":"a@example.com"},"usageLimits":{"checkedAt":"2026-11-05T08:00:00Z","windows":[{"id":"pool","kind":"weekly","label":"Weekly","usedPercent":30,"resetsAt":"2026-11-08T00:00:00Z"}]}},
+                    {"instanceId":"oc","driver":"opencode","enabled":true,"installed":true},
+                    {"instanceId":"codex","driver":"codex","enabled":true,"installed":true,"auth":{"email":"a@example.com"},"usageLimits":{"checkedAt":"2026-11-05T08:00:00Z","windows":[{"id":"primary","kind":"session","label":"Session","usedPercent":10,"resetsAt":"2026-11-05T10:00:00Z"}]}}]}"""
+                )
+                .jsonObject
+        val providers =
+            buildSubscriptionUsageSnapshot(mapOf("env" to config), instant("2026-11-05T08:01:00Z")).providers
+        // OpenCode reports no limits, so it isn't listed as a provider without any.
+        assertEquals(listOf("Codex", "Antigravity"), providers.map { it.name })
+        assertEquals(listOf("codex", "antigravity"), providers.map { it.inkDriver })
+        assertEquals(70, providers.last().windows.single().remaining)
+    }
+
+    @Test
+    fun aSnapshotSavedBeforeDriversWereKeptStillColoursItsProviders() {
+        val old = UsageProvider("Claude", "Subscription remaining", emptyList(), 0L, 0)
+        assertEquals("claudeAgent", old.inkDriver)
+        assertEquals("", old.copy(name = "Kiro").inkDriver)
+    }
+
     private fun config(email: String, used: Int, checked: String) =
         Json.parseToJsonElement(
                 """{"providers":[{"instanceId":"codex","driver":"codex","enabled":true,"installed":true,"auth":{"email":"$email"},"usageLimits":{"checkedAt":"$checked","windows":[{"id":"primary","kind":"session","label":"Session","usedPercent":$used,"resetsAt":"2026-11-05T10:00:00Z"}]}}]}"""

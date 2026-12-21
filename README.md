@@ -28,8 +28,8 @@ These screenshots show the app with demo conversations on an emulator. The inter
 ## What it does
 
 - **Conversations.** Browse chats grouped by what needs you, what's running and what's
-  done. Read agent replies with Markdown and math, and reply to or steer a running agent,
-  or switch it to another model without stopping it. Each turn shows its plan and the files
+  done. Read agent replies with Markdown and math, reply to or steer a running agent, and
+  pick the model for your next message. Each turn shows its plan and the files
   it changed, with the diff a tap away.
 - **Subagents.** A task that has handed work to subagents stays running until they finish.
   The conversation lists who is working on what and for how long, and a tap opens a

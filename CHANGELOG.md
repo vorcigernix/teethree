@@ -78,12 +78,13 @@ What changed in each version of Teethree, newest first. APKs are on the
 
 ### Conversations
 
-- While an agent works you can switch its model from the voice sheet. The pill under the
-  live step shows the model and its effort, such as "GPT-5.5 · high". Tap it to pick another
-  model of the same provider or another effort, or tap a chip beside it to switch in one go;
-  the model you just left stays there to go back to. The run carries on with the new model
-  and keeps its context. Other providers' models aren't offered while it runs, because the
-  desktop can't change provider in the middle of a run.
+- Pick the model before you talk. Between turns the voice dock leads with the chat's model and
+  its effort, such as "GPT-5.5 · high". Tap it to pick another model of the same provider or
+  another effort, or tap a chip beside it to switch in one go; the model you just left stays
+  there to go back to. Your next message goes to the model you picked, and the agent keeps
+  its context. While the agent works, the sheet shows only what it is doing. Other
+  providers' models aren't offered, because a chat keeps the provider it started with, as on
+  the desktop.
 - You can pick several chats at once. Long-press a chat, or choose **Select chats** in the ⋯
   menu. You can then settle, snooze or wake, pin, mark unread, archive or delete them in one
   go. Settling and archiving can be undone from the snackbar; deleting asks first. Only chats
@@ -125,6 +126,9 @@ What changed in each version of Teethree, newest first. APKs are on the
   until tomorrow.
 - A usage source that reports its own quota accounts shows them and their limits. Before, it
   said "No accounts reported".
+- Limits from every provider that reports them, such as Antigravity, show in the home-screen
+  widget, Settings and Notifications, not only Codex and Claude. Providers go by the names the
+  desktop gives them, and each keeps its own colour.
 
 ## 1.1 (13 December 2026)
 

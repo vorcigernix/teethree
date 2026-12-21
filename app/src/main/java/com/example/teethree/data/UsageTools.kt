@@ -11,6 +11,27 @@ const val NATIVE_USAGE_CONTRACT_VERSION = 6
 private val usageProviders =
     setOf("claude", "codex", "grok", "cursor", "opencode", "antigravity", "pi", "muse")
 
+/**
+ * A provider's name from its driver, as T3 Code's own table names it, for when the environment
+ * hasn't sent a display name. The desktop calls the `cursor` driver "Grok Build".
+ */
+internal fun providerDriverLabel(driver: String): String =
+    when (driver) {
+        "antigravity" -> "Antigravity"
+        "codex" -> "Codex"
+        "claude",
+        "claudeAgent" -> "Claude"
+        "cursor" -> "Grok Build"
+        "grok" -> "Grok Build (legacy ACP)"
+        "fx" -> "fx"
+        "kiro" -> "Kiro"
+        "muse" -> "Muse Code"
+        "acpRegistry" -> "ACP Registry"
+        "pi" -> "Pi"
+        "opencode" -> "OpenCode"
+        else -> driver.replaceFirstChar { it.uppercase() }
+    }
+
 data class UsageTokens(
     val input: Long = 0,
     val cacheRead: Long = 0,

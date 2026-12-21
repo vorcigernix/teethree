@@ -73,6 +73,7 @@ import com.example.teethree.awareness.SubscriptionUsageSnapshot
 import com.example.teethree.awareness.SubscriptionUsageWidget
 import com.example.teethree.awareness.SubscriptionWidgetPublisher
 import com.example.teethree.awareness.UsageProvider
+import com.example.teethree.awareness.inkDriver
 import java.time.Instant
 import java.time.ZoneId
 
@@ -201,12 +202,17 @@ fun AwarenessSettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    "Refreshes Codex and Claude limits while connected.",
+                                    "Refreshes each provider's limits while connected.",
                                     style = kitText(12.5f),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            if (preview.isNotEmpty()) WidgetPreview(preview)
+                            if (preview.isNotEmpty())
+                                WidgetPreview(
+                                    // Three side by side is as many as stay readable here.
+                                    preview.take(3),
+                                    snapshot.providers.associate { it.name to it.inkDriver },
+                                )
                             val manager = remember(context) { AppWidgetManager.getInstance(context) }
                             if (manager.isRequestPinAppWidgetSupported)
                                 KitButton(
@@ -277,7 +283,7 @@ fun SubscriptionUsageScreen(
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 if (snapshot.providers.isEmpty())
-                    Note("Connect to an environment with Codex or Claude to see subscription limits.")
+                    Note("Connect to an environment whose providers report limits to see them here.")
                 else
                     Section("Subscription remaining", gap = 10.dp) {
                         snapshot.providers.forEach { ProviderLimitsCard(it, now) }
@@ -300,7 +306,7 @@ fun SubscriptionUsageScreen(
 /** One provider from the widget's snapshot: its name, then a meter for each of its limits. */
 @Composable
 private fun ProviderLimitsCard(provider: UsageProvider, now: Long) {
-    val driver = snapshotDriver(provider.name)
+    val driver = provider.inkDriver
     val stale = provider.expiresAt <= now && provider.windows.isNotEmpty()
     KitCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -338,7 +344,7 @@ private fun ProviderLimitsCard(provider: UsageProvider, now: Long) {
 
 /** The widget in miniature: the mark, then each provider's tightest limit as a thin meter. */
 @Composable
-private fun WidgetPreview(limits: List<Pair<String, Int>>) {
+private fun WidgetPreview(limits: List<Pair<String, Int>>, drivers: Map<String, String>) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(16.dp)
     Row(
@@ -353,7 +359,7 @@ private fun WidgetPreview(limits: List<Pair<String, Int>>) {
         AgentMark(20.dp)
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             limits.forEach { (name, remaining) ->
-                val ink = usageMeterInk(snapshotDriver(name), remaining)
+                val ink = usageMeterInk(drivers[name].orEmpty(), remaining)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -558,5 +564,3 @@ private fun screenPadding(insets: PaddingValues) =
         bottom = insets.calculateBottomPadding() + 20.dp,
     )
 
-/** The snapshot names its two providers; the meters colour them as the Usage screen does. */
-private fun snapshotDriver(name: String) = if (name == "Codex") "codex" else "claudeAgent"

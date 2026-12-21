@@ -260,4 +260,13 @@ class UsageToolsTest {
             )
         }
     }
+
+    @Test
+    fun `providers are named as the desktop names their drivers`() {
+        assertEquals("Claude", providerDriverLabel("claudeAgent"))
+        assertEquals("Antigravity", providerDriverLabel("antigravity"))
+        assertEquals("Grok Build", providerDriverLabel("cursor"))
+        assertEquals("ACP Registry", providerDriverLabel("acpRegistry"))
+        assertEquals("Newagent", providerDriverLabel("newagent"))
+    }
 }

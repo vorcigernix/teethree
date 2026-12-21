@@ -101,8 +101,8 @@ internal fun activeModelLabel(provider: T3Provider, selection: ModelSelection): 
 /**
  * Up to [limit] other models of the conversation's own provider, to switch to with one tap: the
  * ones it used last come first, so the model you just left is there to go back to, then the
- * provider's default, then its catalogue order. A run in progress can change model but not
- * provider, so models of other providers are never offered here.
+ * provider's default, then its catalogue order. A conversation that has started keeps its
+ * provider, as on the desktop, so models of other providers are never offered here.
  */
 internal fun quickModels(provider: T3Provider, current: String, recent: List<String>, limit: Int = 2): List<T3Model> {
     val bySlug = provider.models.associateBy { it.slug }
@@ -138,7 +138,7 @@ private val QuickFill = Color(0x6608071A)
 private val QuickEdge = Color(0x1AFFFFFF)
 
 /**
- * The model a running conversation works with, and the others it can move to without stopping:
+ * The model a conversation's next message goes to, and the others it can switch to between turns:
  * the agent keeps its context. The pill opens every model of the provider and how hard the
  * model thinks; the chips beside it switch in one tap and give way when the row runs out of room.
  */

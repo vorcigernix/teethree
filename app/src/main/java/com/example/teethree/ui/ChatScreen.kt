@@ -168,7 +168,7 @@ fun ChatScreen(
      */
     subagentAsking: String? = null,
     askingLabel: String = "Subagent needs you",
-    /** The providers the desktop offers, for switching this conversation's model while it runs. */
+    /** The providers the desktop offers, for picking this conversation's model between turns. */
     providers: List<com.example.teethree.data.T3Provider> = emptyList(),
     /** Moves the conversation to another model of its provider; the agent keeps its context. */
     onSetModel: ((com.example.teethree.data.ModelSelection) -> Unit)? = null,
@@ -515,7 +515,7 @@ fun ChatScreen(
         // Typing an answer into a question card: the composer and voice controls step aside so
         // the keyboard and the card share the screen. The empty dock still carries the IME inset.
         var answeringInCard by remember { mutableStateOf(false) }
-        // So the model you just left stays one tap away in the running sheet.
+        // So the model you just left stays one tap away in the dock.
         val previousModels = rememberPreviousModels(thread.id, thread.modelSelection.model)
         val timelineList = rememberLazyListState()
         val compactDock = LocalClientAppearance.current.compactChats || pendingRequests.isNotEmpty()
@@ -557,8 +557,9 @@ fun ChatScreen(
                 // composer, or the listening sheet in its place) the step is a bar of its own.
                 val stepInSheet = running && pendingRequests.isEmpty() && inputMode.voice &&
                     composerEditable && !voice.listening
-                // The sheet can move the work to another model of the same provider without
-                // stopping it. A provider's own subagent takes its model from the provider.
+                // Between turns the dock offers the provider's other models, so the next message
+                // goes to the one you pick. A started conversation keeps its provider, and a
+                // provider's own subagent takes its model from the provider.
                 val switchProvider = providers.find { it.instanceId == thread.modelSelection.instanceId }
                     ?.takeIf { it.models.isNotEmpty() && !com.example.teethree.data.providerManagedChild(thread) }
                 val setModel = onSetModel?.takeIf { switchProvider != null }
@@ -632,6 +633,22 @@ fun ChatScreen(
                             },
                         onModelOptions = onSettings,
                         onModeOptions = onSettings,
+                        // Pick the model before you talk. Once the agent works, the sheet keeps to
+                        // what it is doing.
+                        dockHeader =
+                            if (switchProvider != null && setModel != null && !running &&
+                                thread.activeRunId == null && !compactDock
+                            ) ({
+                                ModelSwitchRow(
+                                    switchProvider,
+                                    thread.modelSelection,
+                                    previousModels,
+                                    enabled = canOperate && !busy && connected,
+                                    onSelect = setModel,
+                                    onMoreSettings = onSettings,
+                                )
+                            })
+                            else null,
                         placeholder =
                             if (com.example.teethree.data.providerManagedChild(thread))
                                 "Reply in the parent conversation"
@@ -678,24 +695,12 @@ fun ChatScreen(
                         liveStep =
                             if (stepInSheet) ({
                                 LiveStep(timeline, step, onStop, agents, trayRows, subagentAsking, onOpenSubagent, divided = true)
-                                if (switchProvider != null && setModel != null)
-                                    ModelSwitchRow(
-                                        switchProvider,
-                                        thread.modelSelection,
-                                        previousModels,
-                                        enabled = canOperate && !busy,
-                                        onSelect = setModel,
-                                        onMoreSettings = onSettings,
-                                    )
                             })
                             else null,
                         liveHint = run {
                             val tappable = onOpenSubagent != null &&
                                 shownSubagents(agents, trayRows, subagentAsking).any { it.childThreadId != null }
                             when {
-                                // The model switch sits right above: say what it does to the run.
-                                steers && tappable && setModel != null -> "Switch model mid-thread or tap a subagent"
-                                steers && setModel != null -> "Switch model mid-thread · agent keeps context"
                                 steers && tappable -> "Steer all or tap a subagent to focus"
                                 steers -> "Tap Steer · agent keeps working"
                                 // Its run is going and follow-ups queue: say when it hears you.
