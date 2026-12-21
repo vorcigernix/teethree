@@ -10,7 +10,7 @@ the same T3 Code environment on your desktop or server, so you can follow your c
 agents, answer them, and start new tasks from your phone, mostly by talking to it.
 
 <p align="center">
-  <img src="docs/screenshots/chats.png" width="200" alt="Chats: a request you can approve from the list in rose resin, a running agent in violet, the rest done, and the composer sheet">
+  <img src="docs/screenshots/chats.png" width="200" alt="Chats: a request you can approve from the list in rose resin, a running agent on a quieter dark card, the rest done, and the composer sheet">
   <img src="docs/screenshots/conversation-working.png" width="200" alt="A conversation while the agent works: the files it changed, and the composer sheet leading with the live step and Stop">
   <img src="docs/screenshots/subagents.png" width="200" alt="A conversation running subagents: the composer sheet lists each one with what it is doing and how long it has run">
   <img src="docs/screenshots/approval-dark.png" width="200" alt="An approval request: a rose resin sheet with Deny, Approve and a mic to answer by voice">
@@ -93,7 +93,8 @@ per-file addition and deletion counts and collapse files as you finish reviewing
   <img src="docs/screenshots/foldable-unfolded.png" width="400" alt="Chat list and conversation side by side on an unfolded phone">
 </p>
 
-The foldable screenshots above show the app with demo content on a foldable emulator.
+The foldable screenshots above show the app with demo content, laid out at the size of a
+foldable's inner screen.
 
 ## Releases
 
