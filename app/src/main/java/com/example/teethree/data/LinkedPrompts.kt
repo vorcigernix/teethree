@@ -15,9 +15,11 @@ private val HiddenCharacters =
             """\x{E0000}-\x{E0FFF}]"""
     )
 
-// (?U): spaces are Unicode spaces, as in JavaScript.
-private val SlashCommand = Regex("""(?U)^/[^\s/]+(?:\s|$)""")
-private val LeadingBlankLines = Regex("""(?U)^\s*\n""")
+// Spaces are Unicode spaces, as JavaScript's \s. Spelled out: Android's regex engine has no (?U)
+// and fails to load the class, and its own \s is not the JVM's.
+private const val JsSpace = """\t\n\u000B\f\r \u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF"""
+private val SlashCommand = Regex("""^/[^$JsSpace/]+(?:[$JsSpace]|$)""")
+private val LeadingBlankLines = Regex("""^[$JsSpace]*\n""")
 
 private fun emojiPart(codePoint: Int?) =
     codePoint != null && (codePoint in 0x1F000..0x1FAFF || codePoint in 0x2190..0x2BFF || codePoint == 0xFE0F)

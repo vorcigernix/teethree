@@ -1108,6 +1108,22 @@ class T3Repository(
         )
     }
 
+    /**
+     * Moves a thread you chose to move, not one its agent asked to: to [environmentId], into
+     * [projectId] when one is picked. It leaves once its current turn ends.
+     */
+    suspend fun moveThread(threadId: String, environmentId: String, projectId: String?) {
+        callTool(
+            "threadHandoff.start",
+            buildJsonObject {
+                put("threadId", threadId)
+                put("environmentId", environmentId)
+                if (projectId != null) put("projectId", projectId)
+            },
+            publishError = false,
+        )
+    }
+
     /** Cancels a move still waiting on its turn, or clears one that failed. */
     suspend fun cancelHandoff(threadId: String, handoffId: String) {
         callTool(

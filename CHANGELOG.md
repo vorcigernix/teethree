@@ -7,14 +7,40 @@ What changed in each version of Teethree, newest first. APKs are on the
 
 ### Light
 
-- Live surfaces light up more calmly. When something starts, light blooms out from the middle
-  of its card and settles on the glass rim, where a single wedge of light glides round the
-  edge. Before, three lights circled each card and threw large clouds of colour across the
-  screen; the halo behind a card is now shorter and softer.
+- A new light for live surfaces, from the latest design. A card or sheet is a fine lattice
+  of dots over a dark middle. Light gathers at its edges, a slow sweep runs through the dots
+  and one bright arc circles the rim. A short, soft halo spills from the rim onto the screen
+  behind. Before, three lights circled each card and threw large clouds of colour across the
+  screen.
+- Running chats in the chat list are quieter: a dark card with faint dots and no halo, so a
+  request waiting on you stands out.
 - The light follows the work. It surges ahead each time the agent moves on to a new step or
-  starts or finishes a reply, brightens with your voice while you talk, and rolls round a
-  running chat's card as you scroll. When the action ends it fades out over about a second
-  instead of switching off.
+  starts or finishes a reply, brightens with your voice while you talk, and turns as a card
+  moves when you scroll. When the action ends the surface dims and goes still over about a
+  second instead of switching off.
+
+### Redesigned screens
+
+- Settings, Usage, Notifications & widgets, Shared drafts, Workspace tools, History & queue,
+  Find in chat, New task, Status & agents, the pairing screen and the approval sheet follow
+  the new design. Settings shows each value beside its row: whether T3 Connect is signed in,
+  whether notifications are on, how much of each subscription is left and how many shared
+  drafts are waiting.
+- **New task** asks what the agent should do and puts the choices in sight: starters for
+  common tasks, and pills for the project, the access mode and whether to work in a
+  worktree. Above the message box, other providers' default models are one tap away. Task
+  settings and templates are in the ⋯ menu.
+- **Status & agents** opens as a sheet with the chat's state at the top and Settle, Snooze
+  and Move host one tap away. It shows how many turns are saved and how many messages are
+  queued before you open History.
+- Usage lists each subscription limit with how much is left and when it resets. Refresh is
+  in the top bar.
+- In Workspace tools the project picker shows the branch you're on, or the repository on
+  Pull requests. Folders in your home folder read as `~/…`, and Create branch opens a sheet.
+- History & queue shows each checkpoint as a card with its turn, the files it changed, and
+  Review diff, Fork and Restore. Times read as clock times instead of raw timestamps.
+- Find in chat no longer fails with "Failed requirement." in long chats, and Git no longer
+  says "No repository found" while it is still loading.
 
 ### Voice
 
@@ -23,6 +49,9 @@ What changed in each version of Teethree, newest first. APKs are on the
   the next word. Before, it sent at the first breath. Hands-free listens the same way.
 - Scrolling no longer makes the voice dock shrink and grow. It fades to see-through while the
   list moves and comes back once you stop.
+- On the tabletop console a long reply keeps its lines close as it shrinks to fit the top
+  half, so it stays larger and easier to read. Before, the smaller text kept full-size gaps
+  between its lines.
 
 ### Connecting
 
@@ -40,11 +69,21 @@ What changed in each version of Teethree, newest first. APKs are on the
 
 - Requests that needed the desktop can be answered here: entering a secret, giving feedback,
   linking a machine and moving a conversation to another machine.
-- A conversation that moved to another machine says so at the top and can no longer be
-  written to here.
+- You can move a conversation to another machine yourself, on machines linked to each other:
+  **Move host** in Status & agents. It moves with its history once the current turn ends. A
+  banner shows it waiting, moving or why it failed; **Keep here** or **Dismiss** calls it off.
+- A conversation that moved to another machine says so in its header and can no longer be
+  written to here. In place of the message box, **Fork here** copies it into a new chat on
+  this machine and **Open on …** opens it where it went, when you're connected there.
 
 ### Conversations
 
+- While an agent works you can switch its model from the voice sheet. The pill under the
+  live step shows the model and its effort, such as "GPT-5.5 · high". Tap it to pick another
+  model of the same provider or another effort, or tap a chip beside it to switch in one go;
+  the model you just left stays there to go back to. The run carries on with the new model
+  and keeps its context. Other providers' models aren't offered while it runs, because the
+  desktop can't change provider in the middle of a run.
 - You can pick several chats at once. Long-press a chat, or choose **Select chats** in the ⋯
   menu. You can then settle, snooze or wake, pin, mark unread, archive or delete them in one
   go. Settling and archiving can be undone from the snackbar; deleting asks first. Only chats
@@ -80,9 +119,10 @@ What changed in each version of Teethree, newest first. APKs are on the
 - New setting: **Only when a thread needs you**. Approvals, questions and failures still
   notify you; finished turns stay quiet.
 - When a connected machine runs short of memory or disk space, or its CPU or disk can't keep
-  up, a notice at the top of the chat list says so. Tap it to see which agents use the most
-  and open their chats. You can hide it until the problem clears, for an hour, or until
-  tomorrow.
+  up, an amber notice at the top of the chat list says so, with how much memory the agents use
+  or how much disk is left. Tap it to see which agents use the most, each with a bar for its
+  share, and open their chats. You can mute it until the problem clears, for an hour, or
+  until tomorrow.
 - A usage source that reports its own quota accounts shows them and their limits. Before, it
   said "No accounts reported".
 

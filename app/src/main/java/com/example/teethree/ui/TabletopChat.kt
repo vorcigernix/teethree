@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.example.teethree.data.ApprovalOption
 import com.example.teethree.data.ComposerDraft
@@ -274,6 +275,9 @@ private fun SpokenReply(
                     MaterialTheme.typography.displayMedium.copy(
                         color = if (reply.isEmpty()) colors.onSurfaceVariant else colors.onSurface,
                         letterSpacing = (-0.4).sp,
+                        // In em, so lines close up as the text shrinks: a fixed height keeps
+                        // full-size gaps between smaller lines, and fewer of them fit.
+                        lineHeight = 1.22.em,
                     ),
                 autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = 36.sp),
                 overflow = TextOverflow.Ellipsis,
@@ -537,7 +541,7 @@ private fun TabletopCard(
         CompositionLocalProvider(LocalContentColor provides Color.White) {
             Column(
                 modifier
-                    .auroFlow(resin, cornerRadius = 32.dp, bevel = 18.dp, ambient = AmbientGlow(.7f, reachX = 48.dp, reachY = 48.dp))
+                    .auroFlow(resin, cornerRadius = 32.dp, ambient = AmbientGlow(.7f, reachX = 48.dp, reachY = 48.dp, spread = .35f))
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                 content = body,

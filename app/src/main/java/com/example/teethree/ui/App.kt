@@ -768,6 +768,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                             onBack = ::navigateBack,
                                             onPreferencesChanged = model.awareness::refresh,
                                             registrationStatus = notificationStatus,
+                                            usage = usage,
                                         )
                                     screen == AppRoute.Usage ->
                                         SubscriptionUsageScreen(
@@ -866,6 +867,9 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                             onIncomingShares = { screen = AppRoute.Shares },
                                             onT3Connect = { screen = AppRoute.Cloud },
                                             onBack = ::navigateBack,
+                                            t3ConnectSignedIn = cloudAccount.identity != null,
+                                            usage = usage,
+                                            sharedDraftCount = app.incomingShares.size,
                                         )
                                     screen == AppRoute.New ->
                                         NewConversationScreen(
@@ -935,6 +939,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                 repository.projects,
                                                 onBack = ::navigateBack,
                                                 initialProjectId = toolsProjectId,
+                                                environmentLabel = connection?.let(::hostLabel),
                                             )
                                         }
                                     screen == AppRoute.Environment ->
@@ -1232,6 +1237,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                 onOpenThread = model::selectThread,
                                                                 open = statusOpen,
                                                                 onDismiss = { statusOpen = false },
+                                                                onHistory = { screen = AppRoute.History },
                                                             )
                                                             Row(
                                                                 Modifier.fillMaxWidth(),
@@ -1336,6 +1342,27 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                     )
                                                                 },
                                                                 thread = selectedThread,
+                                                                // Moved: follow it there when this phone reaches
+                                                                // that machine, or fork a copy here.
+                                                                onOpenMoved =
+                                                                    selectedThread.handoff
+                                                                        ?.takeIf { it.state == "departed" }
+                                                                        ?.let { moved ->
+                                                                            val target = moved.threadId
+                                                                            val via = target?.let { model.connectionReaching(moved.environmentId) }
+                                                                            if (target != null && via != null)
+                                                                                ({
+                                                                                    model.openWorkspaceThread(
+                                                                                        WorkspaceThreadRef(via, moved.environmentId, target)
+                                                                                    )
+                                                                                })
+                                                                            else null
+                                                                        },
+                                                                onForkHere = {
+                                                                    model.selectThread(
+                                                                        ConversationTools(model.repository).fork(selectedThread.id)
+                                                                    )
+                                                                },
                                                                 suggestion =
                                                                     offeredPromptSuggestion(
                                                                         repository.promptSuggestion,
@@ -1407,6 +1434,10 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                 },
                                                                 onSettings = {
                                                                     screen = AppRoute.ThreadSettings
+                                                                },
+                                                                providers = repository.providers,
+                                                                onSetModel = { selection ->
+                                                                    model.setThreadModel(selectedThread.id, selection)
                                                                 },
                                                                 onTerminal =
                                                                     if (

@@ -148,6 +148,8 @@ data class NativeLimitPool(
     val remaining: Int,
     val accountCount: Int,
     val id: String,
+    /** The soonest reset among the pooled windows, as the environment sent it. */
+    val resetsAt: String? = null,
 )
 
 data class NativeUsageLimits(
@@ -585,6 +587,15 @@ internal fun nativeLimitPools(
                         .toInt(),
                     windows.map { it.first.key }.distinct().size,
                     key,
+                    windows
+                        .mapNotNull { (_, window) ->
+                            window.resetsAt?.let { raw ->
+                                runCatching { Instant.parse(raw) }.getOrNull()?.let { raw to it }
+                            }
+                        }
+                        .filter { it.second.isAfter(now) }
+                        .minByOrNull { it.second }
+                        ?.first,
                 )
             }
         }

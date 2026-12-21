@@ -363,6 +363,9 @@ internal fun RequestCard(
  * with white type. Everything inside reads the theme, so it swaps in white-on-resin colours rather
  * than styling each control.
  */
+/** A request's sheet: rose like the card on the chat list, a beat apart so the two never move in step. */
+private val RequestSheet = Auro.Rose.copy(phase = 17.4f)
+
 @Composable
 internal fun RequestResin(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     MaterialTheme(colorScheme = resinColorScheme()) {
@@ -370,8 +373,8 @@ internal fun RequestResin(modifier: Modifier = Modifier, content: @Composable Co
             Column(
                 modifier.fillMaxWidth()
                     .auroFlow(
-                        Auro.Rose, cornerRadius = 36.dp, bevel = 20.dp,
-                        ambient = AmbientGlow(.85f, reachX = 98.dp, reachY = 116.dp),
+                        RequestSheet, cornerRadius = 36.dp,
+                        ambient = AmbientGlow(.86f, spread = .64f),
                         shadowAlpha = .4f, shadowBlur = 32.dp, shadowOffset = 14.dp,
                     )
                     .border(1.dp, Color(0x34FF7BA8), RoundedCornerShape(36.dp))

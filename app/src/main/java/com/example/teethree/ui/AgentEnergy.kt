@@ -94,8 +94,8 @@ internal fun EnergyOrb(
     val palette = if (mode == EnergyMode.NeedsYou) Auro.RoseOrb else Auro.Orb
     Spacer(
         modifier.size(size).auroFlow(
-            palette, cornerRadius = size / 2, bevel = size * .25f, moving = moving,
-            shadowColor = palette.glow.a, shadowAlpha = .27f, shadowBlur = size * .45f, shadowOffset = 0.dp,
+            palette, cornerRadius = size / 2, moving = moving,
+            shadowColor = palette.field.accent, shadowAlpha = .27f, shadowBlur = size * .45f, shadowOffset = 0.dp,
         )
     )
 }

@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -167,6 +168,10 @@ fun ChatScreen(
      */
     subagentAsking: String? = null,
     askingLabel: String = "Subagent needs you",
+    /** The providers the desktop offers, for switching this conversation's model while it runs. */
+    providers: List<com.example.teethree.data.T3Provider> = emptyList(),
+    /** Moves the conversation to another model of its provider; the agent keeps its context. */
+    onSetModel: ((com.example.teethree.data.ModelSelection) -> Unit)? = null,
     /** The follow-up setting: a message sent while the agent runs steers that run, not queues. */
     steersFollowUps: Boolean = false,
     /** Says back leads to the conversation that handed this one its work. */
@@ -184,6 +189,10 @@ fun ChatScreen(
     readDraft: () -> ComposerDraft = { draft },
     /** What the agent guesses you'll ask next, while its run is the latest to have completed. */
     suggestion: com.example.teethree.data.PromptSuggestion? = null,
+    /** Follows a thread that moved to another machine there; null when this phone can't reach it. */
+    onOpenMoved: (() -> Unit)? = null,
+    /** Starts a copy of a moved thread on this machine, and opens it. */
+    onForkHere: (suspend () -> Unit)? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     // A message sent while there's a suggestion moves past it: it doesn't come back for that
@@ -331,13 +340,18 @@ fun ChatScreen(
                                 if (working) maxOf(subagents.count { it.state == SubagentState.Active }, thread.subagentsRunning())
                                 else 0
                             val model = thread.modelSelection.model
+                            // It carries on on another machine: nothing runs or asks here now.
+                            val moved = thread.handoff?.takeIf { it.state == "departed" }
                             Row(verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (connected && (waitingOnYou || working))
+                                if (moved != null)
+                                    Icon(Icons.Outlined.SwapHoriz, null, Modifier.size(14.dp), tint = accentInk())
+                                else if (connected && (waitingOnYou || working))
                                     Box(Modifier.size(8.dp).background(
                                         if (waitingOnYou) Energy.RoseInk else Energy.VioletInk, CircleShape))
                                 Text(
                                     when {
+                                        moved != null -> "Moved to ${moved.label} · $model"
                                         !connected -> model
                                         // You are asked, and the others carry on meanwhile.
                                         pendingRequests.isNotEmpty() && activeSubagents > 0 ->
@@ -501,6 +515,8 @@ fun ChatScreen(
         // Typing an answer into a question card: the composer and voice controls step aside so
         // the keyboard and the card share the screen. The empty dock still carries the IME inset.
         var answeringInCard by remember { mutableStateOf(false) }
+        // So the model you just left stays one tap away in the running sheet.
+        val previousModels = rememberPreviousModels(thread.id, thread.modelSelection.model)
         val timelineList = rememberLazyListState()
         val compactDock = LocalClientAppearance.current.compactChats || pendingRequests.isNotEmpty()
         // In voice mode the first request takes the composer's place, as one sheet with the mic
@@ -541,6 +557,11 @@ fun ChatScreen(
                 // composer, or the listening sheet in its place) the step is a bar of its own.
                 val stepInSheet = running && pendingRequests.isEmpty() && inputMode.voice &&
                     composerEditable && !voice.listening
+                // The sheet can move the work to another model of the same provider without
+                // stopping it. A provider's own subagent takes its model from the provider.
+                val switchProvider = providers.find { it.instanceId == thread.modelSelection.instanceId }
+                    ?.takeIf { it.models.isNotEmpty() && !com.example.teethree.data.providerManagedChild(thread) }
+                val setModel = onSetModel?.takeIf { switchProvider != null }
                 if (running) {
                     // The listening sheet paints its scrim and glow from the dock upwards: the
                     // step and Stop stay above them.
@@ -556,8 +577,16 @@ fun ChatScreen(
                             )
                         }
                 }
-                thread.handoff?.let { HandoffBanner(thread.id, it) }
-                androidx.compose.runtime.CompositionLocalProvider(
+                val moved = thread.handoff?.takeIf { it.state == "departed" }
+                thread.handoff?.takeIf { moved == null }?.let { HandoffBanner(thread.id, it) }
+                // Moved: what can still be done from here takes the composer's place.
+                if (moved != null)
+                    MovedThreadDock(
+                        moved,
+                        onFork = onForkHere?.takeIf { connected && canOperate && !busy },
+                        onOpenThere = onOpenMoved,
+                    )
+                else androidx.compose.runtime.CompositionLocalProvider(
                     LocalCompactDock provides compactDock,
                     LocalDockScrolling provides timelineList.isScrollInProgress,
                     // The composer sheet leads with the live step, so its light follows the work too.
@@ -649,12 +678,24 @@ fun ChatScreen(
                         liveStep =
                             if (stepInSheet) ({
                                 LiveStep(timeline, step, onStop, agents, trayRows, subagentAsking, onOpenSubagent, divided = true)
+                                if (switchProvider != null && setModel != null)
+                                    ModelSwitchRow(
+                                        switchProvider,
+                                        thread.modelSelection,
+                                        previousModels,
+                                        enabled = canOperate && !busy,
+                                        onSelect = setModel,
+                                        onMoreSettings = onSettings,
+                                    )
                             })
                             else null,
                         liveHint = run {
                             val tappable = onOpenSubagent != null &&
                                 shownSubagents(agents, trayRows, subagentAsking).any { it.childThreadId != null }
                             when {
+                                // The model switch sits right above: say what it does to the run.
+                                steers && tappable && setModel != null -> "Switch model mid-thread or tap a subagent"
+                                steers && setModel != null -> "Switch model mid-thread · agent keeps context"
                                 steers && tappable -> "Steer all or tap a subagent to focus"
                                 steers -> "Tap Steer · agent keeps working"
                                 // Its run is going and follow-ups queue: say when it hears you.
@@ -1078,8 +1119,8 @@ private fun LiveStepBar(
         modifier.fillMaxWidth()
             .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 4.dp)
             .auroFlow(
-                Auro.Violet, cornerRadius = 28.dp, bevel = 14.dp,
-                ambient = AmbientGlow(.78f, reachX = 88.dp, reachY = 120.dp),
+                Auro.Violet, cornerRadius = 28.dp,
+                ambient = AmbientGlow(.86f, spread = .62f),
                 shadowBlur = 24.dp, shadowOffset = 10.dp,
             )
             .border(1.dp, Color(0x348A7BFF), RoundedCornerShape(28.dp))

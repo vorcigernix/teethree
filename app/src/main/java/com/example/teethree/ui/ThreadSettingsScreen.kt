@@ -206,7 +206,7 @@ fun ThreadSettingsScreen(
                     }
                 }
                 if (newGroup)
-                    GroupPickerDialog(
+                    GroupPickerSheet(
                         groups,
                         title = "New group",
                         onJoin = { group ->

@@ -3,6 +3,30 @@ package com.example.teethree.ui
 import com.example.teethree.data.isWorking
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.automirrored.outlined.CompareArrows
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.ForkRight
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.em
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -297,26 +321,33 @@ internal fun NewConversationScreen(
                 },
             )
     }
+    val workspaceLabel =
+        when (workspaceType) {
+            "worktree" -> "New worktree"
+            "existing_worktree" -> "Existing worktree"
+            else -> "Project folder"
+        }
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("New task") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.Outlined.Close, "Close new task") }
-                },
+            KitTopBar(
+                "New task",
+                onBack = onBack,
+                navigationIcon = Icons.Outlined.Close,
+                navigationDescription = "Close new task",
                 actions = {
                     Box {
                         IconButton(onClick = { menuOpen = true }) {
-                            Icon(Icons.Outlined.MoreHoriz, "New task options")
+                            Icon(Icons.Outlined.MoreVert, "New task options", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
-                                text = { Text("Task settings") },
+                                text = { Text(if (showAdvanced) "Hide task settings" else "Task settings") },
                                 onClick = {
                                     menuOpen = false
-                                    showAdvanced = true
+                                    showAdvanced = !showAdvanced
                                 },
                             )
+                            // The starters, also once the draft has words: they join them.
                             taskTemplates.forEach { (name, prompt) ->
                                 DropdownMenuItem(
                                     text = { Text(name) },
@@ -376,6 +407,25 @@ internal fun NewConversationScreen(
                 textFieldTag = "new-task-composer",
                 projectLabel = project?.title,
                 voiceTarget = VoiceTarget.NewTask,
+                // Nothing runs yet, so any provider's model will do.
+                dockHeader =
+                    if (provider != null && selectedModel != null) ({
+                        NewTaskModelSwitch(
+                            providers,
+                            ModelSelection(provider.instanceId, selectedModel.slug, selectedOptions),
+                            enabled = !busy && canOperate,
+                            onSelect = { chosen ->
+                                if (chosen.instanceId == provider.instanceId && chosen.model == selectedModel.slug)
+                                    optionsOverride = (chosen.options ?: JsonArray(emptyList())).toString()
+                                else {
+                                    instanceId = chosen.instanceId
+                                    modelSlug = chosen.model
+                                }
+                            },
+                            onMoreSettings = { showAdvanced = true },
+                        )
+                    })
+                    else null,
             )
         },
     ) { padding ->
@@ -384,32 +434,51 @@ internal fun NewConversationScreen(
                 Modifier.fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .heightIn(min = maxHeight)
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Bottom),
+                    .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.Bottom),
             ) {
-                Text("What should the\nagent do?", style = MaterialTheme.typography.headlineLarge)
-                Text(
-                    "Give it a task. Pick up where you left off.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.weight(1f)) {
-                        FilterChip(
-                            selected = true,
-                            onClick = { projectOptionsOpen = true },
-                            label = {
-                                Text(
-                                    project?.title ?: "Choose project",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            trailingIcon = { Icon(Icons.Default.ExpandMore, null) },
-                        )
-                        DropdownMenu(
-                            expanded = projectOptionsOpen,
-                            onDismissRequest = { projectOptionsOpen = false },
-                        ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        Modifier.size(44.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .border(1.dp, kitLine(), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AgentMark(22.dp, tint = if (darkFramework()) DockAccent else accentInk())
+                    }
+                    Text(
+                        "What should the agent do?",
+                        style = kitText(28f, FontWeight.SemiBold, tracking = -.5f).copy(lineHeight = 1.15.em),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "Give it a goal, pick a folder, or drop in a quick starter.",
+                        style = kitText(14f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                // Quick starters fill the draft; once there is one they step aside.
+                if (draft.text.isBlank() && canOperate)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        taskTemplates.forEach { (name, prompt) ->
+                            StarterRow(name, starterIcon(name), enabled = !busy) { onDraftChange(prompt) }
+                        }
+                    }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box {
+                        ConfigPill(
+                            project?.title ?: "Choose project",
+                            Icons.Outlined.Folder,
+                            iconTint = accentInk(),
+                            trailing = Icons.Default.ExpandMore,
+                            enabled = projects.isNotEmpty(),
+                            description = "Project ${project?.title ?: "not chosen"}. Choose project",
+                        ) { projectOptionsOpen = true }
+                        DropdownMenu(expanded = projectOptionsOpen, onDismissRequest = { projectOptionsOpen = false }) {
                             projects.forEach { item ->
                                 DropdownMenuItem(
                                     text = { Text(item.title) },
@@ -421,116 +490,226 @@ internal fun NewConversationScreen(
                             }
                         }
                     }
-                    FilterChip(
-                        selected = workspaceType != "root",
-                        onClick = { showAdvanced = true },
-                        label = {
-                            Text(
-                                when (workspaceType) {
-                                    "worktree" -> "New worktree"
-                                    "existing_worktree" -> "Worktree"
-                                    else -> "Project folder"
-                                }
-                            )
-                        },
-                    )
-                }
-                TextButton(onClick = { showAdvanced = !showAdvanced }) {
-                    Text(if (showAdvanced) "Hide task settings" else "Task settings")
-                    Icon(Icons.Default.ExpandMore, null)
-                }
-                if (defaultsLoading)
-                    BusyLine(
-                        "Reading project defaults…",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                defaultsError?.let {
-                    Text(
-                        it,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                if (showAdvanced) {
-                    ChoiceField(
-                        "Provider",
-                        provider?.displayName ?: "No providers available",
-                        providers.map { it.instanceId to it.displayName },
-                    ) {
-                        instanceId = it
-                        modelSlug = null
-                    }
-                    ChoiceField(
-                        "Model",
-                        selectedModel?.name ?: "No models available",
-                        provider?.models.orEmpty().map { it.slug to it.name },
-                    ) {
-                        modelSlug = it
-                    }
-                    selectedModel?.let { model ->
-                        ModelOptionControls(model, selectedOptions, enabled = !busy && canOperate) {
-                            optionsOverride = (it ?: JsonArray(emptyList())).toString()
+                    Box {
+                        var accessOpen by remember { mutableStateOf(false) }
+                        ConfigPill(
+                            shortRuntimeLabel(runtimeMode),
+                            Icons.Outlined.Shield,
+                            description = "Agent permissions: ${runtimeModes.first { it.first == runtimeMode }.second}. Change",
+                        ) { accessOpen = true }
+                        DropdownMenu(expanded = accessOpen, onDismissRequest = { accessOpen = false }) {
+                            runtimeModes.forEach { (mode, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    trailingIcon =
+                                        if (mode == runtimeMode) ({ Icon(Icons.Default.Check, "Current") }) else null,
+                                    onClick = {
+                                        runtimeOverride = mode
+                                        accessOpen = false
+                                    },
+                                )
+                            }
                         }
                     }
-                    ChoiceField(
-                        "Agent permissions",
-                        runtimeModes.first { it.first == runtimeMode }.second,
-                        runtimeModes,
+                    // On or off: a new worktree from HEAD, or the project folder itself. An
+                    // existing worktree is picked in the task settings.
+                    val onWorktree = workspaceType != "root"
+                    ConfigPill(
+                        if (workspaceType == "existing_worktree") "Existing worktree" else "Worktree",
+                        Icons.Outlined.ForkRight,
+                        iconTint = if (onWorktree) accentInk() else MaterialTheme.colorScheme.onSurfaceVariant,
+                        muted = !onWorktree,
+                        description = if (onWorktree) "Works in a worktree. Use the project folder" else "Works in the project folder. Use a new worktree",
                     ) {
-                        runtimeOverride = it
-                    }
-                    ChoiceField(
-                        "Agent mode",
-                        if (interactionMode == "plan") "Plan" else "Build",
-                        listOf("default" to "Build", "plan" to "Plan"),
-                    ) {
-                        interactionMode = it
-                    }
-                    ChoiceField(
-                        "Workspace",
-                        when (workspaceType) {
-                            "worktree" -> "New worktree"
-                            "existing_worktree" -> "Existing worktree"
-                            else -> "Project folder"
-                        },
-                        listOf(
-                            "root" to "Project folder",
-                            "worktree" to "New worktree",
-                            "existing_worktree" to "Existing worktree",
-                        ),
-                    ) {
-                        workspaceOverride = it
+                        workspaceOverride = if (onWorktree) "root" else "worktree"
                         workspaceValueOverride = null
                     }
-                    if (workspaceType != "root")
-                        OutlinedTextField(
-                            value = workspaceValue,
-                            onValueChange = { workspaceValueOverride = it },
-                            label = {
-                                Text(
-                                    if (workspaceType == "worktree") "Base branch or commit"
-                                    else "Worktree folder on the environment"
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                        )
-                    if (workspaceType == "worktree")
-                        OutlinedTextField(
-                            value = branch,
-                            onValueChange = { branch = it },
-                            label = { Text("New branch (optional)") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                        )
                 }
+                if (defaultsLoading) BusyLine("Reading project defaults…", style = kitText(12.5f))
+                defaultsError?.let { Text(it, style = kitText(12.5f), color = MaterialTheme.colorScheme.error) }
+                if (showAdvanced)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        KitSectionLabel("Task settings", trailing = { KitLabelAction("Hide") { showAdvanced = false } })
+                        KitCard {
+                            KitChoiceRow(
+                                "Provider",
+                                provider?.displayName ?: "No providers available",
+                                providers.map { it.instanceId to it.displayName },
+                            ) {
+                                instanceId = it
+                                modelSlug = null
+                            }
+                            KitChoiceRow(
+                                "Model",
+                                selectedModel?.name ?: "No models available",
+                                provider?.models.orEmpty().map { it.slug to it.name },
+                            ) { modelSlug = it }
+                            KitChoiceRow(
+                                "Agent permissions",
+                                runtimeModes.first { it.first == runtimeMode }.second,
+                                runtimeModes,
+                            ) { runtimeOverride = it }
+                            KitChoiceRow(
+                                "Agent mode",
+                                if (interactionMode == "plan") "Plan" else "Build",
+                                listOf("default" to "Build", "plan" to "Plan"),
+                            ) { interactionMode = it }
+                            KitChoiceRow(
+                                "Workspace",
+                                workspaceLabel,
+                                listOf(
+                                    "root" to "Project folder",
+                                    "worktree" to "New worktree",
+                                    "existing_worktree" to "Existing worktree",
+                                ),
+                                divider = false,
+                            ) {
+                                workspaceOverride = it
+                                workspaceValueOverride = null
+                            }
+                        }
+                        selectedModel?.let { model ->
+                            ModelOptionControls(model, selectedOptions, enabled = !busy && canOperate) {
+                                optionsOverride = (it ?: JsonArray(emptyList())).toString()
+                            }
+                        }
+                        if (workspaceType != "root")
+                            KitTextField(
+                                workspaceValue,
+                                { workspaceValueOverride = it },
+                                if (workspaceType == "worktree") "Base branch or commit"
+                                else "Worktree folder on the environment",
+                                icon = if (workspaceType == "worktree") Icons.Outlined.ForkRight else Icons.Outlined.Folder,
+                                mono = true,
+                                clearDescription = null,
+                            )
+                        if (workspaceType == "worktree")
+                            KitTextField(
+                                branch,
+                                { branch = it },
+                                "New branch (optional)",
+                                icon = Icons.Outlined.ForkRight,
+                                mono = true,
+                            )
+                    }
                 if (!canOperate)
                     Text(
                         "Reconnect with permission to run agents to start a conversation.",
+                        style = kitText(13f),
                         color = MaterialTheme.colorScheme.error,
                     )
                 if (providers.isEmpty())
-                    Text("Configure a provider in your environment before starting a conversation.")
+                    Text(
+                        "Configure a provider in your environment before starting a conversation.",
+                        style = kitText(13f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+            }
+        }
+    }
+}
+
+private fun shortRuntimeLabel(mode: String) =
+    when (mode) {
+        "full-access" -> "Full access"
+        "auto" -> "Automatic"
+        "auto-accept-edits" -> "Auto-edit"
+        else -> "Ask first"
+    }
+
+private fun starterIcon(name: String): ImageVector =
+    when {
+        name.startsWith("Review") -> Icons.AutoMirrored.Outlined.CompareArrows
+        name.startsWith("Investigate") -> Icons.Outlined.BugReport
+        else -> Icons.Outlined.AutoFixHigh
+    }
+
+/** A quick starter: tap to put it in the draft. */
+@Composable
+private fun StarterRow(label: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(shape)
+            .background(colors.surfaceContainer)
+            .border(1.dp, kitLine(), shape)
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = "Use this starter", onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(icon, null, Modifier.size(17.dp), tint = colors.onSurfaceVariant)
+        Text(label, Modifier.weight(1f), style = kitText(13.5f), color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** One of the task's settings above the dock: where it works, what it may do, worktree or not. */
+@Composable
+private fun ConfigPill(
+    label: String,
+    icon: ImageVector,
+    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    trailing: ImageVector? = null,
+    muted: Boolean = false,
+    enabled: Boolean = true,
+    description: String,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        Modifier.clip(shape)
+            .background(colors.surfaceContainer)
+            .border(1.dp, kitLine(), shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) { contentDescription = description }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(icon, null, Modifier.size(16.dp), tint = iconTint)
+        Text(
+            label,
+            Modifier.widthIn(max = 180.dp),
+            style = kitText(13f, FontWeight.Medium),
+            color = if (muted) colors.onSurfaceVariant else colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (trailing != null) Icon(trailing, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+    }
+}
+
+/** A setting in a card: its name, the current choice, and a menu of the others. */
+@Composable
+private fun KitChoiceRow(
+    label: String,
+    value: String,
+    choices: List<Pair<String, String>>,
+    divider: Boolean = true,
+    onSelect: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        KitRow(
+            label,
+            value = value,
+            divider = divider,
+            enabled = choices.isNotEmpty(),
+            chevron = false,
+            onClick = { expanded = true },
+            trailing = { Icon(Icons.Default.ExpandMore, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.outline) },
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            choices.forEach { (id, name) ->
+                DropdownMenuItem(
+                    text = { Text(name) },
+                    onClick = {
+                        onSelect(id)
+                        expanded = false
+                    },
+                )
             }
         }
     }

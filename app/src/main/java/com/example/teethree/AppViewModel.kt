@@ -1346,6 +1346,15 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
         setSettled(thread, !thread.settled)
 
     /**
+     * Moves a conversation to another model. It doesn't hold up the rest of the screen: a run in
+     * progress takes the new model and carries on, with its context.
+     */
+    fun setThreadModel(threadId: String, selection: com.example.teethree.data.ModelSelection) =
+        action(exclusive = false) {
+            com.example.teethree.data.ThreadControls(repository).setModel(threadId, selection)
+        }
+
+    /**
      * One action on several chats of the active connection, a command per chat, sent together.
      * Each chat is read again here, so it gets what it says now rather than when it was picked.
      */
@@ -1424,6 +1433,26 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
                 .awaitAll()
                 .count { it }
         }
+
+    /**
+     * A saved connection that reaches [environmentId] and may read it, so a thread that moved
+     * there can be followed. Null when this phone has none.
+     */
+    fun connectionReaching(environmentId: String): String? {
+        val mapped =
+            workspaces.environments.value
+                .filter { it.environmentId == environmentId }
+                .flatMap { it.aliasConnectionIds + it.connectionId }
+                .toSet()
+        val accountId = cloud.account.state.value.identity?.accountId
+        return state.value.connections
+            .firstOrNull { connection ->
+                (connection.environmentId == environmentId || connection.id in mapped) &&
+                    (connection.cloudAccountId == null || connection.cloudAccountId == accountId) &&
+                    "orchestration:read" in connection.scopes
+            }
+            ?.id
+    }
 
     fun openWorkspaceThread(ref: WorkspaceThreadRef) =
         action(exclusive = false) {

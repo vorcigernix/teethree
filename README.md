@@ -23,13 +23,14 @@ agents, answer them, and start new tasks from your phone, mostly by talking to i
   <img src="docs/screenshots/settings.png" width="185" alt="Settings">
 </p>
 
-These screenshots show the app with demo conversations on an emulator. The interface is a quiet near-black, and colour marks what is happening. A request waiting on you is rose resin, a running agent or a listening mic is violet, and the composer sheet you talk to is a deep, still violet. While something is going on, light blooms out from the middle of the resin and settles on its glass rim, where a single wedge of light glides round the edge and surges ahead each time the agent moves on to a new step. A short, soft halo follows it onto the screen behind (a runtime shader on Android 13 and later). All of it fades and goes still once the action ends.
+These screenshots show the app with demo conversations on an emulator. The interface is a quiet near-black, and colour marks what is happening. A request waiting on you is rose resin, a running agent or a listening mic is violet, and the composer sheet you talk to is a deep, still violet. Resin is a fine lattice of dots over a dark middle. While something is going on, light gathers at its edges, a slow sweep runs through the dots and a bright arc circles the rim, surging ahead each time the agent moves on to a new step. A short, soft halo spills onto the screen behind (a runtime shader on Android 13 and later). All of it dims and goes still once the action ends.
 
 ## What it does
 
 - **Conversations.** Browse chats grouped by what needs you, what's running and what's
-  done. Read agent replies with Markdown and math, and reply to or steer a running agent.
-  Each turn shows its plan and the files it changed, with the diff a tap away.
+  done. Read agent replies with Markdown and math, and reply to or steer a running agent,
+  or switch it to another model without stopping it. Each turn shows its plan and the files
+  it changed, with the diff a tap away.
 - **Subagents.** A task that has handed work to subagents stays running until they finish.
   The conversation lists who is working on what and for how long, and a tap opens a
   subagent's own conversation. When one of them stops to ask you something, its task moves
@@ -43,8 +44,9 @@ These screenshots show the app with demo conversations on an emulator. The inter
   reconnects in the background. Messages, approvals and answers you give meanwhile are
   sent once connected. A quiet status line under the title shows the connection; help
   appears only if the desktop can't be reached for 30 seconds.
-- **New tasks.** Pick a project, model and access mode, and start a task with text, voice,
-  files or shared content from other apps.
+- **New tasks.** Say what the agent should do or start from a starter, pick the project,
+  access mode, worktree and model, and start it with text, voice, files or shared content
+  from other apps.
 - **Tools.** A terminal (Ghostty), browser and device previews, pull request review, and
   project settings.
 - **Awareness.** Push notifications when an agent needs you, and a home-screen widget for
@@ -52,7 +54,7 @@ These screenshots show the app with demo conversations on an emulator. The inter
 - **Adaptive layouts.** Phone, tablet and foldable layouts, including a tabletop voice
   console on a half-folded phone.
 - **Several environments.** Pair with multiple T3 Code environments, directly over the
-  local network or through T3 Connect.
+  local network or through T3 Connect, and move a conversation from one machine to another.
 
 ## Supervising agents
 
@@ -65,8 +67,8 @@ completion group requires both timestamps from the desktop.
 Swipe a finished chat to settle it, or use the chat list menu to settle completed,
 unpinned chats in the active environment. Search covers both Current and Settled.
 Use **Bookmark chat** in the conversation menu to keep a local shortcut. Long-press
-the launcher icon for **Inbox** and **New task**. The New task menu includes prompts
-for reviewing changes, investigating a failure and planning a feature.
+the launcher icon for **Inbox** and **New task**. New task offers starters for reviewing
+changes, investigating a failure and planning a feature.
 
 In Chats or a conversation, try saying “Open inbox”, “Catch me up”, “Next request”,
 “Start a new task” or “Switch to the backend project”. Use a unique project label.

@@ -8,52 +8,84 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.teethree.awareness.AgentPushTokens
+import com.example.teethree.awareness.AwarenessPreferences
 import com.example.teethree.awareness.AwarenessStore
 import com.example.teethree.awareness.SubscriptionUsageSnapshot
 import com.example.teethree.awareness.SubscriptionUsageWidget
+import com.example.teethree.awareness.SubscriptionWidgetPublisher
+import com.example.teethree.awareness.UsageProvider
+import java.time.Instant
+import java.time.ZoneId
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * [usage] fills the widget card's preview. Without it the card reads the snapshot the widget
+ * itself shows, which the app keeps in step with the live one.
+ */
 @Composable
 fun AwarenessSettingsScreen(
     onBack: () -> Unit,
     onPreferencesChanged: () -> Unit,
     registrationStatus: String? = null,
+    usage: SubscriptionUsageSnapshot? = null,
 ) {
     val context = LocalContext.current
     val store = remember(context) { AwarenessStore(context) }
@@ -76,138 +108,135 @@ fun AwarenessSettingsScreen(
             permission = NotificationManagerCompat.from(context).areNotificationsEnabled()
             onPreferencesChanged()
         }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Notifications and widgets") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
-                    }
-                },
-            )
-        }
-    ) { padding ->
-        Column(
-            Modifier.fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            Text(
-                if (permission) "Notifications are allowed on this device."
-                else "Allow notifications to receive agent alerts and ongoing activity."
-            )
-            if (!permission && Build.VERSION.SDK_INT >= 33)
-                Button(
-                    onClick = { requestPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
-                ) {
-                    Text("Allow notifications")
-                }
-            OutlinedButton(
-                onClick = {
-                    context.startActivity(
-                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                    )
-                }
+    fun openSystemSettings() {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        )
+    }
+    fun update(next: AwarenessPreferences) {
+        preferences = next
+        store.save(next)
+        onPreferencesChanged()
+    }
+    val snapshot = usage ?: remember(context) { SubscriptionWidgetPublisher.cachedSnapshot(context) }
+    val preview = remember(snapshot) { currentSubscriptionLimits(snapshot, System.currentTimeMillis()) }
+    Scaffold(topBar = { KitTopBar("Notifications & widgets", onBack = onBack) }) { insets ->
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Column(
+                Modifier.widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(screenPadding(insets)),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                Text("Open Android notification settings")
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Text("Agent alerts", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        if (preferences.onlyWhenNeeded) "Approvals, questions and failures."
-                        else "Approvals, questions, completed work and failures.",
-                        style = MaterialTheme.typography.bodySmall,
+                if (!permission)
+                    AlertsOffCard(
+                        // Before Android 13 there is nothing to ask for: notifications are
+                        // turned back on in system settings, so that is what Allow opens.
+                        onAllow =
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                { requestPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                            } else ::openSystemSettings,
+                        onSystem = if (Build.VERSION.SDK_INT >= 33) ::openSystemSettings else null,
                     )
-                }
-                Switch(
-                    checked = preferences.notificationsEnabled,
-                    onCheckedChange = {
-                        preferences = preferences.copy(notificationsEnabled = it)
-                        store.save(preferences)
-                        onPreferencesChanged()
-                    },
-                )
-            }
-            Row(
-                Modifier.fillMaxWidth()
-                    .alpha(if (preferences.notificationsEnabled) 1f else 0.45f),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Only when a thread needs you", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Approvals, questions and failures. Finished turns stay quiet.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Switch(
-                    checked = preferences.onlyWhenNeeded,
-                    enabled = preferences.notificationsEnabled,
-                    onCheckedChange = {
-                        preferences = preferences.copy(onlyWhenNeeded = it)
-                        store.save(preferences)
-                        onPreferencesChanged()
-                    },
-                )
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Text("Ongoing agent activity", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "A quiet card for current work, with Open and Dismiss actions.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Switch(
-                    checked = preferences.ongoingEnabled,
-                    onCheckedChange = {
-                        preferences = preferences.copy(ongoingEnabled = it)
-                        store.save(preferences)
-                        onPreferencesChanged()
-                    },
-                )
-            }
-            Text(
-                if (!configured)
-                    "Push notifications are not configured for this app build. T3 Connect and a matching Firebase configuration are required for delivery while the app is closed."
-                else
-                    registrationStatus
-                        ?: "Sign into T3 Connect to register this device for agent updates.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Text("Subscription Usage widget", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Codex and Claude limits refresh while teethree is connected. After 15 minutes or a quota reset, the widget asks you to open the app to refresh.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            val manager = remember(context) { AppWidgetManager.getInstance(context) }
-            if (manager.isRequestPinAppWidgetSupported)
-                OutlinedButton(
-                    onClick = {
-                        manager.requestPinAppWidget(
-                            ComponentName(context, SubscriptionUsageWidget::class.java),
-                            null,
-                            null,
+                Section("Alert preferences") {
+                    KitCard {
+                        SwitchRow(
+                            "Agent alerts",
+                            if (preferences.onlyWhenNeeded) "Approvals, questions and failures."
+                            else "Approvals, questions, completed work and failures.",
+                            checked = preferences.notificationsEnabled,
+                            onChange = { update(preferences.copy(notificationsEnabled = it)) },
                         )
+                        SwitchRow(
+                            "Only when a thread needs you",
+                            "Keep finished turns quiet unless action is needed.",
+                            checked = preferences.onlyWhenNeeded,
+                            onChange = { update(preferences.copy(onlyWhenNeeded = it)) },
+                            enabled = preferences.notificationsEnabled,
+                        )
+                        SwitchRow(
+                            "Ongoing agent activity",
+                            "Quiet live card with Open and Dismiss actions.",
+                            checked = preferences.ongoingEnabled,
+                            onChange = { update(preferences.copy(ongoingEnabled = it)) },
+                            divider = permission,
+                        )
+                        // While notifications are off the card above offers System instead.
+                        if (permission)
+                            KitRow(
+                                "Android notification settings",
+                                divider = false,
+                                chevron = false,
+                                onClick = ::openSystemSettings,
+                                trailing = {
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.OpenInNew,
+                                        null,
+                                        Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.outline,
+                                    )
+                                },
+                            )
                     }
-                ) {
-                    Text("Add subscription widget")
                 }
-            else
-                Text(
-                    "Add Subscription Usage from your home screen’s widget picker.",
-                    style = MaterialTheme.typography.bodySmall,
+                Note(
+                    if (!configured)
+                        "Background push requires T3 Connect and Firebase config in this build."
+                    else
+                        registrationStatus
+                            ?: "Sign into T3 Connect to register this device for agent updates."
                 )
+                Section("Home-screen widget") {
+                    KitCard {
+                        Column(
+                            Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "Subscription usage widget",
+                                    style = kitText(15f, FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    "Refreshes Codex and Claude limits while connected.",
+                                    style = kitText(12.5f),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (preview.isNotEmpty()) WidgetPreview(preview)
+                            val manager = remember(context) { AppWidgetManager.getInstance(context) }
+                            if (manager.isRequestPinAppWidgetSupported)
+                                KitButton(
+                                    "Add subscription widget",
+                                    {
+                                        manager.requestPinAppWidget(
+                                            ComponentName(context, SubscriptionUsageWidget::class.java),
+                                            null,
+                                            null,
+                                        )
+                                    },
+                                    Modifier.fillMaxWidth(),
+                                    icon = Icons.Default.Add,
+                                    height = 42.dp,
+                                    textSize = 13.5f,
+                                )
+                            else
+                                Text(
+                                    "Add Subscription Usage from your home screen’s widget picker.",
+                                    style = kitText(12.5f),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SubscriptionUsageScreen(
     snapshot: SubscriptionUsageSnapshot,
@@ -218,47 +247,316 @@ fun SubscriptionUsageScreen(
     val now = System.currentTimeMillis()
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Subscription usage") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+            KitTopBar(
+                "Subscription usage",
+                subtitle =
+                    snapshot.checkedAt.takeIf { it > 0 }?.let {
+                        checkedPhrase(Instant.ofEpochMilli(it), Instant.ofEpochMilli(now), ZoneId.systemDefault())
+                            .replaceFirstChar { c -> c.uppercase() }
+                    },
+                onBack = onBack,
+                actions = {
+                    IconButton(onClick = onRefresh) {
+                        Icon(
+                            Icons.Outlined.Refresh,
+                            "Refresh limits",
+                            Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 },
             )
         }
-    ) { padding ->
-        Column(
-            Modifier.fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            if (snapshot.providers.isEmpty())
-                Text("Connect to an environment with Codex or Claude to see subscription limits.")
-            snapshot.providers.forEach { provider ->
-                Text(provider.name, style = MaterialTheme.typography.titleLarge)
-                if (provider.expiresAt <= now && provider.windows.isNotEmpty())
-                    Text("Open a connected environment and refresh to update these limits.")
-                else {
-                    Text(provider.detail, style = MaterialTheme.typography.bodySmall)
-                    provider.windows.forEach { window ->
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("${window.label} · ${window.remaining}% left")
-                            MeterLine(
-                                progress = { window.remaining / 100f },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Text(window.reset, style = MaterialTheme.typography.bodySmall)
-                        }
+    ) { insets ->
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Column(
+                Modifier.widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(screenPadding(insets)),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                if (snapshot.providers.isEmpty())
+                    Note("Connect to an environment with Codex or Claude to see subscription limits.")
+                else
+                    Section("Subscription remaining", gap = 10.dp) {
+                        snapshot.providers.forEach { ProviderLimitsCard(it, now) }
+                    }
+                onDetails?.let { open ->
+                    KitCard {
+                        KitRow(
+                            "Cost, tokens, and usage history",
+                            icon = Icons.Outlined.BarChart,
+                            divider = false,
+                            onClick = open,
+                        )
                     }
                 }
-            }
-            OutlinedButton(onClick = onRefresh) { Text("Refresh limits") }
-            onDetails?.let { open ->
-                TextButton(onClick = open) { Text("Cost, tokens, and usage history") }
             }
         }
     }
 }
+
+/** One provider from the widget's snapshot: its name, then a meter for each of its limits. */
+@Composable
+private fun ProviderLimitsCard(provider: UsageProvider, now: Long) {
+    val driver = snapshotDriver(provider.name)
+    val stale = provider.expiresAt <= now && provider.windows.isNotEmpty()
+    KitCard {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                KitIconBadge(usageProviderIcon(driver), usageProviderInk(driver), size = 32.dp, iconSize = 15.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        provider.name,
+                        style = kitText(15.5f, FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        if (stale) "Open a connected environment and refresh to update these limits."
+                        else provider.detail,
+                        style = kitText(12f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (!stale)
+                provider.windows.forEach { window ->
+                    UsageMeterRow(
+                        window.label,
+                        window.remaining,
+                        usageMeterInk(driver, window.remaining),
+                        window.reset,
+                    )
+                }
+        }
+    }
+}
+
+/** The widget in miniature: the mark, then each provider's tightest limit as a thin meter. */
+@Composable
+private fun WidgetPreview(limits: List<Pair<String, Int>>) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, kitLine(), shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AgentMark(20.dp)
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            limits.forEach { (name, remaining) ->
+                val ink = usageMeterInk(snapshotDriver(name), remaining)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            name,
+                            Modifier.weight(1f),
+                            style = kitText(11.5f, FontWeight.Medium),
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                        Text("$remaining%", style = kitText(11.5f, mono = true), color = colors.onSurface)
+                    }
+                    AuroProgressLine(
+                        Modifier.fillMaxWidth(),
+                        progress = { remaining / 100f },
+                        height = 4.dp,
+                        colors = listOf(ink, ink),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Rose resin, as a request waiting on you wears: the one thing on this screen to fix. */
+private val AlertsResin = Auro.Rose.copy(phase = 17.5f)
+
+/**
+ * Shown only while Android blocks the app's notifications. It holds still: moving light is kept
+ * for what an agent is doing right now.
+ */
+@Composable
+private fun AlertsOffCard(onAllow: () -> Unit, onSystem: (() -> Unit)?) {
+    val shape = RoundedCornerShape(26.dp)
+    Column(
+        Modifier.fillMaxWidth()
+            .auroFlow(AlertsResin, cornerRadius = 26.dp, shadowAlpha = .33f, shadowBlur = 24.dp, shadowOffset = 10.dp)
+            .border(1.dp, Color(0x34FF7BA8), shape)
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(36.dp).background(ResinInk.copy(alpha = .66f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                // Resin is dark in both themes, so the rose keeps its dark-theme tint.
+                Icon(Icons.Outlined.NotificationsActive, null, Modifier.size(18.dp), tint = Color(0xFFFF8DB2))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Turn on agent alerts", style = kitText(16f, FontWeight.SemiBold), color = Color.White)
+                Text(
+                    "Get pinged for approvals and finished turns",
+                    style = kitText(12.5f),
+                    color = Color.White.copy(alpha = .78f),
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ResinButton("Allow notifications", onAllow, Modifier.weight(1f), primary = true)
+            if (onSystem != null) ResinButton("System", onSystem)
+        }
+    }
+}
+
+/** A pill on resin: white for the thing to do, smoked glass for the way around it. */
+@Composable
+private fun ResinButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+) {
+    val shape = RoundedCornerShape(22.dp)
+    Box(
+        modifier.height(44.dp)
+            .clip(shape)
+            .background(if (primary) Color.White else ResinInk.copy(alpha = .66f))
+            .then(if (primary) Modifier else Modifier.border(1.dp, Color.White.copy(alpha = .14f), shape))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = if (primary) kitText(14f, FontWeight.SemiBold) else kitText(13.5f, FontWeight.Medium),
+            color = if (primary) ResinInk else Color.White,
+            maxLines = 1,
+        )
+    }
+}
+
+/** A preference in a card: what it does on the left, the design's switch on the right. */
+@Composable
+private fun SwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+    divider: Boolean = true,
+) {
+    val colors = MaterialTheme.colorScheme
+    val line = kitLine()
+    Row(
+        Modifier.fillMaxWidth()
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+            .drawBehind {
+                if (divider)
+                    drawLine(line, Offset(0f, size.height - .5f), Offset(size.width, size.height - .5f), 1.dp.toPx())
+            }
+            .alpha(if (enabled) 1f else DisabledAlpha)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = kitText(15f, FontWeight.Medium), color = colors.onSurface)
+            val style = kitText(12.5f)
+            Text(subtitle, style = style.copy(lineHeight = style.fontSize * 1.35f), color = colors.onSurfaceVariant)
+        }
+        DesignSwitch(checked)
+    }
+}
+
+/**
+ * The design's switch, smaller than Material's: a light track with a dark knob when on, a raised
+ * dark track with a grey knob when off. The row around it does the toggling.
+ */
+@Composable
+private fun DesignSwitch(checked: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(13.dp)
+    val millis = if (rememberReducedMotion()) 0 else 160
+    val bias by animateFloatAsState(if (checked) 1f else -1f, tween(millis), label = "knob")
+    val track by animateColorAsState(
+        if (checked) colors.onSurface else colors.surfaceContainerHigh,
+        tween(millis),
+        label = "track",
+    )
+    val knob by animateColorAsState(
+        if (checked) colors.surface else colors.onSurfaceVariant,
+        tween(millis),
+        label = "knob-color",
+    )
+    Box(
+        Modifier.size(44.dp, 26.dp)
+            .clip(shape)
+            .background(track)
+            .border(1.dp, if (checked) Color.Transparent else kitLine(), shape)
+            .padding(3.dp),
+        contentAlignment = BiasAlignment(bias, 0f),
+    ) {
+        Box(Modifier.size(20.dp).clip(CircleShape).background(knob))
+    }
+}
+
+/** A section: its small label, then its cards. */
+@Composable
+private fun Section(
+    title: String,
+    gap: Dp = 8.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
+        KitSectionLabel(title)
+        content()
+    }
+}
+
+/** A quiet card for a note that sits between sections. */
+@Composable
+private fun Note(text: String) {
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = .53f))
+            .border(1.dp, kitLine(), shape)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Info, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.outline)
+        val style = kitText(12f)
+        Text(
+            text,
+            style = style.copy(lineHeight = style.fontSize * 1.35f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** The design's body padding, inside the bars. */
+private fun screenPadding(insets: PaddingValues) =
+    PaddingValues(
+        start = 20.dp,
+        end = 20.dp,
+        top = insets.calculateTopPadding() + 4.dp,
+        bottom = insets.calculateBottomPadding() + 20.dp,
+    )
+
+/** The snapshot names its two providers; the meters colour them as the Usage screen does. */
+private fun snapshotDriver(name: String) = if (name == "Codex") "codex" else "claudeAgent"

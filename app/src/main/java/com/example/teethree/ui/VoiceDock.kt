@@ -171,6 +171,8 @@ internal fun VoiceDock(
     /** A message the agent guesses comes next, shown while the draft is empty. */
     suggestion: String? = null,
     onUseSuggestion: () -> Unit = {},
+    /** Takes the context row's place above the controls, e.g. the new task's model switch. */
+    header: (@Composable () -> Unit)? = null,
 ) {
     val pushToTalk = rememberPushToTalk(voice)
     val scrolling = LocalDockScrolling.current
@@ -236,6 +238,7 @@ internal fun VoiceDock(
                     liveHint,
                     suggestion,
                     onUseSuggestion,
+                    header,
                 )
         }
     }
@@ -263,6 +266,7 @@ private fun IdleDock(
     liveHint: String?,
     suggestion: String?,
     onUseSuggestion: () -> Unit,
+    header: (@Composable () -> Unit)?,
 ) {
     val compact = LocalCompactDock.current && draftPreview.isBlank() && liveStep == null
     val shape = RoundedCornerShape(36.dp)
@@ -275,15 +279,15 @@ private fun IdleDock(
                 .auroFlow(
                     if (liveStep != null) Auro.Steer else Auro.Composer,
                     cornerRadius = 36.dp,
-                    bevel = if (liveStep != null) 20.dp else 18.dp,
-                    ambient = AmbientGlow(if (liveStep != null) .85f else .82f, reachX = 93.dp, reachY = 100.dp).takeIf { live },
+                    ambient = AmbientGlow(.86f, spread = .62f).takeIf { live },
                     shadowAlpha = .4f, shadowBlur = 32.dp, shadowOffset = 14.dp,
                 )
                 .border(1.dp, Color(0x387BCBFF), shape)
                 .animateContentSize()
                 .testTag("voice-dock")
-                .padding(start = 20.dp, end = 18.dp, top = 18.dp, bottom = if (liveStep != null) 16.dp else 18.dp),
-            verticalArrangement = Arrangement.spacedBy(if (liveStep != null) 14.dp else 16.dp),
+                // The running sheet carries the step, the model switch and the controls: it sits tighter.
+                .padding(start = 20.dp, end = 18.dp, top = if (liveStep != null) 16.dp else 18.dp, bottom = if (liveStep != null) 14.dp else 18.dp),
+            verticalArrangement = Arrangement.spacedBy(if (liveStep != null) 12.dp else 16.dp),
         ) {
             if (hasTopContent) Column { topContent() }
             if (draftPreview.isNotBlank())
@@ -355,7 +359,9 @@ private fun IdleDock(
                 )
             }
             // In a running conversation the sheet leads with what the agent is doing.
-            if (liveStep != null) liveStep() else if (!compact) DockContextRow(chips, target)
+            if (liveStep != null) liveStep()
+            else if (header != null) header()
+            else if (!compact) DockContextRow(chips, target)
             DockActions(
                 pushToTalk, onStartVoice, onKeyboard, attach, enabled, attachEnabled, chips,
                 talkLabel = if (target == VoiceTarget.Steering) "Steer" else "Talk",
@@ -429,7 +435,7 @@ private fun DockContextRow(chips: List<DockChip>, target: VoiceTarget) {
     }
 }
 
-private val DockAccent = Color(0xFF9FE9F5)
+internal val DockAccent = Color(0xFF9FE9F5)
 private val DockControl = Color(0x9908071A)
 private val DockControlEdge = Color(0x2EFFFFFF)
 
@@ -555,10 +561,9 @@ internal fun ListeningPanel(
             Modifier.fillMaxWidth()
                 .dimBehind()
                 .auroFlow(
-                    Auro.Listening, cornerRadius = 40.dp, bevel = 22.dp,
+                    Auro.Listening, cornerRadius = 40.dp,
                     // Above the scrim that dims the screen, so its light is not dimmed with it.
-                    ambient = AmbientGlow(.92f, reachX = 98.dp, reachY = 110.dp,
-                        level = { voice.recentLevel() }, inFront = true),
+                    ambient = AmbientGlow(.88f, spread = .66f, level = { voice.recentLevel() }, inFront = true),
                     shadowAlpha = .44f, shadowBlur = 36.dp, shadowOffset = 16.dp,
                 )
                 .border(1.dp, Color(0x387BCBFF), RoundedCornerShape(40.dp))
@@ -734,8 +739,8 @@ private fun LiveVoiceBar(voice: VoiceInput, label: String, onKeyboard: () -> Uni
         modifier =
             Modifier.fillMaxWidth()
                 .auroFlow(
-                    Auro.Listening, cornerRadius = 36.dp, bevel = 16.dp,
-                    ambient = AmbientGlow(.8f, reachX = 84.dp, reachY = 110.dp, level = { voice.recentLevel() }),
+                    Auro.Listening, cornerRadius = 36.dp,
+                    ambient = AmbientGlow(.8f, spread = .5f, level = { voice.recentLevel() }),
                     shadowBlur = 24.dp, shadowOffset = 10.dp,
                 )
                 .border(1.dp, Color(0x387BCBFF), RoundedCornerShape(36.dp))
@@ -996,10 +1001,10 @@ internal fun VoiceHeroButton(
                 .then(
                     if (resin && enabled)
                         Modifier.auroFlow(
-                            Auro.Orb, corner, bevel = 14.dp,
-                            ambient = if (live) AmbientGlow(.78f, reachX = 162.dp, reachY = 92.dp) else null,
+                            Auro.Orb, corner,
+                            ambient = if (live) AmbientGlow(.78f, spread = .5f) else null,
                             moving = live,
-                            shadowColor = Auro.Orb.glow.a, shadowAlpha = .4f, shadowBlur = 24.dp, shadowOffset = 2.dp,
+                            shadowColor = Auro.Orb.field.accent, shadowAlpha = .4f, shadowBlur = 24.dp, shadowOffset = 2.dp,
                         )
                     else Modifier.clip(shape).background(if (enabled) colors.onSurface else colors.onSurface.copy(.12f))
                 )

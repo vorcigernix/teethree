@@ -125,8 +125,8 @@ internal fun WaitingProgressLine(modifier: Modifier = Modifier) {
             Modifier.fillMaxWidth()
                 .testTag("waiting-progress")
                 .ambientLight(
-                    Auro.VioletGlow,
-                    AmbientGlow(.5f, reachX = 24.dp, reachY = 64.dp).takeIf { waiting },
+                    Auro.Violet,
+                    AmbientGlow(.5f, reachX = 24.dp, reachY = 64.dp, spread = .3f).takeIf { waiting },
                     cornerRadius = 2.dp,
                 )
         )

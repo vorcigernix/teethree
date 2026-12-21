@@ -77,13 +77,26 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.material.icons.outlined.PhonelinkLock
 import androidx.compose.material.icons.outlined.ContentCopy
 import com.example.teethree.data.ConnectionStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
 
 /**
  * The link to the desktop as the user sees it. Connecting is the normal state on every launch and
@@ -505,14 +518,35 @@ internal fun ConnectionHelpSheet(
     val phase = link.phase
     val dismiss by rememberUpdatedState(onDismiss)
     LaunchedEffect(phase) { if (!phase.offline) dismiss() }
+    val approvalCode = info.approvalCode.takeIf { phase == LinkPhase.AwaitingApproval }
+    val scope = rememberCoroutineScope()
+    // The approval is a resin card floating over the dimmed screen and draws its own edge and
+    // handle, so the sheet under it is bare. One sheet serves both, so a change of phase swaps
+    // what it shows instead of closing one sheet and opening another.
+    val dragHandle: (@Composable () -> Unit)? =
+        if (approvalCode != null) null else { { BottomSheetDefaults.DragHandle() } }
+    val insets: @Composable () -> WindowInsets =
+        if (approvalCode != null) { { WindowInsets(0) } } else { { BottomSheetDefaults.modalWindowInsets } }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheet,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = if (approvalCode != null) RectangleShape else BottomSheetDefaults.ExpandedShape,
+        containerColor =
+            if (approvalCode != null) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+        dragHandle = dragHandle,
+        contentWindowInsets = insets,
     ) {
-        val approvalCode = info.approvalCode
-        if (phase == LinkPhase.AwaitingApproval && approvalCode != null) {
-            ApprovalHelp(info.host, approvalCode, info.nextRetryAt, now, onSwitchHost)
+        if (approvalCode != null) {
+            ApprovalHelp(
+                info.host,
+                approvalCode,
+                info.nextRetryAt,
+                now,
+                onSwitchHost,
+                onBackdropTap = {
+                    scope.launch { sheet.hide() }.invokeOnCompletion { if (!sheet.isVisible) dismiss() }
+                },
+            )
             return@ModalBottomSheet
         }
         Column(
@@ -647,9 +681,14 @@ internal fun ConnectionHelpSheet(
     }
 }
 
+/** The approval card's resin: rose, as a request waiting on you, a beat apart from the request cards. */
+private val ApprovalResin = Auro.Rose.copy(phase = 17.5f)
+
 /**
- * The host approves new T3 Connect devices before they connect. Shows this phone's code, large,
- * with the two ways to approve it; the phone keeps asking and the sheet closes once it's in.
+ * The host approves new T3 Connect devices before they connect. A rose resin card floats over the
+ * dimmed screen with this phone's code, large, and the two ways to approve it; above it, where the
+ * screen shows through, the phone says what it is doing meanwhile. It keeps asking, and the sheet
+ * closes once it's in.
  */
 @Composable
 private fun ApprovalHelp(
@@ -658,104 +697,261 @@ private fun ApprovalHelp(
     nextRetryAt: Long?,
     now: Long,
     onSwitchHost: () -> Unit,
+    onBackdropTap: () -> Unit,
 ) {
     val context = LocalContext.current
     val command = "t3 auth connect-device approve $code"
+    val backdropTap by rememberUpdatedState(onBackdropTap)
+    val onResin = Color.White
+    val cardShape = RoundedCornerShape(38.dp)
     Column(
         Modifier.fillMaxWidth()
-            .padding(horizontal = 24.dp)
-            .testTag("connection-approval"),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+            .navigationBarsPadding()
+            // Starts at the bottom, so on a short screen the card is whole and the line above
+            // it is what scrolls away.
+            .verticalScroll(rememberScrollState(Int.MAX_VALUE))
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(
-                Modifier.size(48.dp)
-                    .background(Energy.RoseInk.copy(alpha = .16f), RoundedCornerShape(24.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Outlined.PhonelinkLock, null, tint = Energy.RoseInk)
-            }
-            Text("Approve this phone on $host", style = MaterialTheme.typography.headlineSmall)
-            Text(
-                "$host asks to approve new devices before they connect through T3 Connect. " +
-                    "This phone keeps asking and gets in as soon as someone approves it.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        // Part of the sheet, but it reads as the screen behind, so a tap here closes the sheet as
+        // a tap on the scrim does. It sits above the card's light, and leaves the light room to
+        // fade out before the sheet's edge would cut it off.
+        Box(
+            Modifier.fillMaxWidth()
+                .zIndex(1f)
+                .pointerInput(Unit) { detectTapGestures { backdropTap() } }
+                .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 80.dp),
+            contentAlignment = Alignment.Center,
         ) {
+            ApprovalWaiting(host, nextRetryAt, now)
+        }
+        Column(
+            Modifier.padding(start = 18.dp, end = 18.dp, bottom = 22.dp)
+                .fillMaxWidth()
+                .auroFlow(
+                    ApprovalResin, cornerRadius = 38.dp,
+                    // Above the scrim that dims the screen, so its light is not dimmed with it.
+                    ambient = AmbientGlow(.86f, spread = .64f, inFront = true),
+                    shadowAlpha = .44f, shadowBlur = 36.dp, shadowOffset = 16.dp,
+                )
+                .border(1.dp, Color(0x34FF7BA8), cardShape)
+                .testTag("connection-approval")
+                .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.size(36.dp, 4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(onResin.copy(alpha = .22f))
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    Modifier.size(36.dp).background(ResinInk.copy(alpha = .69f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.Smartphone, null, Modifier.size(18.dp), tint = Color(0xFFFF8DB2))
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        "Device approval · $host",
+                        style = kitText(12f, FontWeight.SemiBold),
+                        color = onResin.copy(alpha = .82f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "New device verification required",
+                        style = kitText(12f),
+                        color = onResin.copy(alpha = .63f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Text(
+                "Approve this phone on $host",
+                style = kitText(23f, FontWeight.SemiBold, tracking = -.3f),
+                color = onResin,
+            )
+            Text(
+                "On a device already connected to $host, open Settings → Sharing & access and " +
+                    "confirm this code.",
+                style = kitText(13.5f).copy(lineHeight = 1.4.em),
+                color = onResin.copy(alpha = .8f),
+            )
             Column(
-                Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(ResinInk.copy(alpha = .77f))
+                    .border(1.dp, onResin.copy(alpha = .14f), RoundedCornerShape(20.dp))
+                    .padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    "This phone's code",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    "THIS PHONE’S CODE",
+                    style = kitText(10.5f, mono = true, tracking = 1.2f),
+                    color = onResin.copy(alpha = .53f),
                 )
+                // Wraps at the gap between its halves at the largest text sizes, rather than
+                // losing characters off the edge.
                 Text(
-                    code,
+                    approvalCodeDisplay(code),
                     Modifier.testTag("approval-code"),
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 3.sp,
+                    style = kitText(28f, FontWeight.Bold, mono = true, tracking = 3f),
+                    color = onResin,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "Or run directly on $host",
+                    style = kitText(12f),
+                    color = onResin.copy(alpha = .66f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ResinInk.copy(alpha = .72f))
+                        .border(1.dp, onResin.copy(alpha = .09f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // On the first line's baseline, as a terminal prompt sits when the command wraps.
+                    Text(
+                        "$",
+                        Modifier.alignByBaseline(),
+                        style = kitText(12.5f, mono = true),
+                        color = onResin.copy(alpha = .4f),
+                    )
+                    Text(
+                        command,
+                        Modifier.weight(1f).alignByBaseline(),
+                        style = kitText(12f, mono = true),
+                        color = onResin,
+                    )
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ResinActionButton(
+                    "Switch host",
+                    Icons.Outlined.SwapHoriz,
+                    onSwitchHost,
+                    primary = false,
+                    textSize = 14f,
+                )
+                ResinActionButton(
+                    "Copy command",
+                    Icons.Outlined.ContentCopy,
+                    {
+                        context
+                            .getSystemService(ClipboardManager::class.java)
+                            .setPrimaryClip(ClipData.newPlainText("Approve command", command))
+                    },
+                    Modifier.weight(1f),
+                    iconSize = 17.dp,
                 )
             }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    }
+}
+
+/**
+ * What the phone is doing while the host has yet to approve it: still connecting, and when it
+ * checks again. Theme colours, since it sits on the screen rather than on resin.
+ */
+@Composable
+internal fun ApprovalWaiting(host: String, nextRetryAt: Long?, now: Long, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val pill = RoundedCornerShape(20.dp)
+    Column(
+        modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            Modifier.clip(pill)
+                .background(colors.surfaceContainer)
+                .border(1.dp, kitLine(), pill)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Rose, as on the status line: the wait is a call for you, not progress.
+            Box(Modifier.size(8.dp).background(attentionInk(), CircleShape))
             Text(
-                "On a device already connected to $host, open Settings > Sharing & access and " +
-                    "approve the device showing this code.",
-                style = MaterialTheme.typography.bodyMedium,
+                "Connecting to $host via T3 Connect",
+                style = kitText(13f, FontWeight.Medium),
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                "Or run this on $host:",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                command,
-                Modifier.fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(
-                onClick = {
-                    context
-                        .getSystemService(ClipboardManager::class.java)
-                        .setPrimaryClip(ClipData.newPlainText("Approve command", command))
-                },
-                modifier = Modifier.weight(1f).height(48.dp),
-            ) {
-                Icon(Icons.Outlined.ContentCopy, null, Modifier.size(20.dp))
-                Spacer(Modifier.size(8.dp))
-                Text("Copy command")
-            }
-            FilledTonalButton(
-                onClick = onSwitchHost,
-                modifier = Modifier.weight(1f).height(48.dp),
-            ) {
-                Icon(Icons.Outlined.SwapHoriz, null, Modifier.size(20.dp))
-                Spacer(Modifier.size(8.dp))
-                Text("Switch host")
-            }
         }
         Text(
-            if (nextRetryAt != null) "Asking again in ${elapsedShort(nextRetryAt - now + 999)}"
-            else "Asking now…",
-            Modifier.fillMaxWidth().padding(bottom = 16.dp),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            approvalCheckText(nextRetryAt, now),
+            style = kitText(11.5f, mono = true),
+            color = colors.outline,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * When the phone asks the host again. The pause between checks grows the longer it waits, so
+ * this names the next one rather than an interval.
+ */
+internal fun approvalCheckText(nextRetryAt: Long?, now: Long): String =
+    if (nextRetryAt != null) "Checking approval · next in ${elapsedShort(nextRetryAt - now + 999)}"
+    else "Checking approval now…"
+
+/** The code as the host shows it, its two halves spaced apart so it reads at a glance. */
+internal fun approvalCodeDisplay(code: String): String = code.replace("-", " - ")
+
+/**
+ * A pill on resin, which is dark in both themes: white for the thing to do, smoked glass for the
+ * rest. The pairing hero and the approval card share it.
+ */
+@Composable
+internal fun ResinActionButton(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = true,
+    height: Dp = 50.dp,
+    iconSize: Dp = 18.dp,
+    textSize: Float = 14.5f,
+    gap: Dp = 6.dp,
+    enabled: Boolean = true,
+) {
+    val shape = RoundedCornerShape(height / 2)
+    val ink = if (primary) ResinInk else Color.White
+    Row(
+        modifier.height(height)
+            .alpha(if (enabled) 1f else DisabledAlpha)
+            .clip(shape)
+            .background(if (primary) Color.White else ResinInk.copy(alpha = .66f))
+            .then(if (primary) Modifier else Modifier.border(1.dp, Color.White.copy(alpha = .14f), shape))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(iconSize), tint = ink)
+        Text(
+            label,
+            style = kitText(textSize, if (primary) FontWeight.SemiBold else FontWeight.Medium),
+            color = ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

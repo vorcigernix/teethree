@@ -583,10 +583,14 @@ fun WorkspaceScreen(
         selection = null
         if (rows.isNotEmpty()) move(rows.map { it.ref }, group)
     }
+    val groupedThreads = sources.filter { it.connectionId in groupsOn }.flatMap { it.threads }
     if (groupPicker)
-        GroupPickerDialog(
-            groups = listedThreadGroups(sources.filter { it.connectionId in groupsOn }.flatMap { it.threads }),
-            title = if (selectedRows.isNotEmpty() && selectedRows.all { it.thread.group != null }) "Move to group" else "Add to group",
+        GroupPickerSheet(
+            groups = listedThreadGroups(groupedThreads),
+            title =
+                (if (selectedRows.isNotEmpty() && selectedRows.all { it.thread.group != null }) "Move " else "Add ") +
+                    chatCount(selectedRows.size) + " to a group",
+            counts = groupedThreads.mapNotNull { it.group?.id }.groupingBy { it }.eachCount(),
             onJoin = { group ->
                 groupPicker = false
                 groupSelected(group)
@@ -594,7 +598,7 @@ fun WorkspaceScreen(
             onDismiss = { groupPicker = false },
         )
     renamingGroup?.let { group ->
-        GroupRenameDialog(
+        GroupRenameSheet(
             group,
             onRename = { name ->
                 renamingGroup = null
@@ -604,8 +608,9 @@ fun WorkspaceScreen(
         )
     }
     ungroupingGroup?.let { group ->
-        GroupUngroupDialog(
+        GroupUngroupSheet(
             group,
+            count = groupedThreads.count { it.group?.id == group.id }.takeIf { it > 0 },
             onUngroup = {
                 ungroupingGroup = null
                 onEditGroup?.invoke(group, null)
@@ -1122,6 +1127,8 @@ fun WorkspaceScreen(
                 }
             sections.forEachIndexed { sectionIndex, (heading, rows) ->
                 val entries = layouts[sectionIndex]
+                // Groups with chats listed under them; the others close their card on the heading.
+                val openGroups = entries.mapNotNullTo(hashSetOf()) { (it as? GroupedRow.Item)?.group?.id }
                 // Earlier always shows when something is settled: its heading is the way there.
                 if (rows.isNotEmpty() || (heading == "Earlier" && settled.isNotEmpty())) {
                     if (heading.isNotEmpty()) item(key = "section:$heading") {
@@ -1179,6 +1186,7 @@ fun WorkspaceScreen(
                                 onEditGroup != null && rows.any { it.thread.group?.id == group.id && canSettle(it.ref) }
                             GroupHeadingRow(
                                 entry,
+                                open = group.id in openGroups,
                                 onToggle = {
                                     val key = groupToggleKey(heading, group.id)
                                     groupToggles = if (key in groupToggles) groupToggles - key else groupToggles + key
@@ -1236,6 +1244,8 @@ fun WorkspaceScreen(
                             answering = ownConnection && row.thread.id in answeringThreadIds,
                             onRespond = { request, decision -> onListRespond?.invoke(row.ref, request, decision) },
                             onLongClick = if (selectable && selection == null) ({ selection = setOf(rowKey) }) else null,
+                            grouped = member.group != null,
+                            groupedLast = member.last,
                         )
                         }
                         }
@@ -1315,12 +1325,15 @@ private fun WorkspaceThreadRow(
     onRespond: (RuntimeRequest, String) -> Unit = { _, _ -> },
     /** Starts picking chats to act on together, with this one picked. */
     onLongClick: (() -> Unit)? = null,
+    /** Listed inside a group's card, [groupedLast] at its foot. */
+    grouped: Boolean = false,
+    groupedLast: Boolean = false,
 ) {
     when {
         thread.needsAttention ->
             NeedsYouCard(thread, project, onClick, modifier, live, request, answering, onRespond, onLongClick)
         thread.isWorking() -> RunningCard(thread, project, isSelected, live, onClick, modifier, onLongClick)
-        else -> EarlierRow(thread, project, isSelected, live, onClick, modifier, fresh, onLongClick)
+        else -> EarlierRow(thread, project, isSelected, live, onClick, modifier, fresh, onLongClick, grouped, groupedLast)
     }
 }
 
@@ -1360,8 +1373,8 @@ private fun NeedsYouCard(
         modifier.fillMaxWidth()
             .padding(bottom = 10.dp)
             .auroFlow(
-                Auro.Rose, cornerRadius = 30.dp, bevel = 18.dp,
-                ambient = AmbientGlow(.72f, reachX = 84.dp, reachY = 100.dp).takeIf { live },
+                Auro.Rose, cornerRadius = 30.dp,
+                ambient = AmbientGlow(.82f, spread = .58f).takeIf { live },
             )
             .border(1.dp, RoseEdge, RoundedCornerShape(30.dp))
             .rowClicks(onClick, onLongClick)
@@ -1447,9 +1460,12 @@ private fun NeedsYouCard(
 }
 
 private val RoseEdge = Color(0x30FF7BA8)
-private val RunningEdge = Color(0x368A7BFF)
+private val RunningEdge = Color(0x18FFFFFF)
 
-/** A task the agent is working on right now: a resin orb and a live progress thread. */
+/**
+ * A task the agent is working on right now: a dark card with a breath of moving light. It is the
+ * quiet one; the request above it and the dock below carry the light that spills onto the screen.
+ */
 @Composable
 private fun RunningCard(
     thread: T3Thread,
@@ -1465,12 +1481,10 @@ private fun RunningCard(
     Row(
         modifier.fillMaxWidth()
             .padding(bottom = 10.dp)
-            // Violet resin, as a request is rose: quieter than the request, and still and dark
-            // when all we have is a saved copy.
+            // Its light moves while the work does, and holds still when all we have is a saved copy.
             .auroFlow(
-                Auro.Running, cornerRadius = 26.dp, bevel = 14.dp,
-                ambient = AmbientGlow(.62f, reachX = 74.dp, reachY = 80.dp).takeIf { live },
-                shadowBlur = 24.dp, shadowOffset = 10.dp,
+                Auro.Running, cornerRadius = 26.dp, moving = live,
+                shadowAlpha = .16f, shadowBlur = 12.dp, shadowOffset = 4.dp,
             )
             .border(1.dp, if (isSelected) Color.White.copy(alpha = .4f) else RunningEdge, shape)
             .rowClicks(onClick, onLongClick)
@@ -1524,6 +1538,8 @@ private fun EarlierRow(
     modifier: Modifier,
     fresh: Boolean,
     onLongClick: (() -> Unit)? = null,
+    grouped: Boolean = false,
+    groupedLast: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val unread = thread.completedSinceVisit()
@@ -1540,19 +1556,29 @@ private fun EarlierRow(
     val tintColor = colors.secondaryContainer
     val line = colors.outlineVariant
     val compact = LocalClientAppearance.current.compactChats
+    // Inside a group's card the rows are denser and the card's edge does the dividing.
+    val vertical = if (compact) 6.dp else if (grouped) 10.dp else 11.dp
     Row(
         modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (isSelected) colors.surfaceContainer else Color.Transparent)
+            .then(
+                if (!grouped) Modifier.clip(RoundedCornerShape(14.dp))
+                else Modifier.clipSegment(if (groupedLast) CardSegment.Bottom else CardSegment.Middle)
+            )
+            .background(
+                if (!isSelected) Color.Transparent
+                else if (grouped) colors.surfaceContainerHigh
+                else colors.surfaceContainer
+            )
             .rowClicks(onClick, onLongClick)
             .semantics { selected = isSelected }
             .drawBehind {
                 if (changeTint > 0f) drawRect(tintColor.copy(alpha = changeTint))
-                drawLine(line, Offset(16.dp.toPx(), size.height), Offset(size.width, size.height), 1.dp.toPx())
+                if (!grouped)
+                    drawLine(line, Offset(16.dp.toPx(), size.height), Offset(size.width, size.height), 1.dp.toPx())
             }
-            .padding(start = 16.dp, end = 4.dp, top = if (compact) 6.dp else 11.dp, bottom = if (compact) 6.dp else 11.dp),
+            .padding(start = 16.dp, end = if (grouped) 16.dp else 4.dp, top = vertical, bottom = vertical),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (grouped) 10.dp else 14.dp),
     ) {
         val icon = when {
             thread.failed -> Icons.Outlined.ErrorOutline
@@ -1567,13 +1593,15 @@ private fun EarlierRow(
             unread -> T3Colors.success
             else -> colors.outline
         }
-        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = tint, modifier = Modifier.size(22.dp))
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        if (grouped) Icon(icon, null, tint = tint, modifier = Modifier.size(16.dp))
+        else
+            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = tint, modifier = Modifier.size(22.dp))
+            }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (grouped) 1.dp else 3.dp)) {
             Text(
                 thread.title.ifBlank { "Untitled chat" },
-                fontSize = 16.sp,
+                fontSize = if (grouped) 14.sp else 16.sp,
                 fontWeight = if (unread) FontWeight.Medium else FontWeight.Normal,
                 color = if (unread || isSelected) colors.onSurface else colors.onSurface.copy(alpha = .78f),
                 maxLines = 1,
@@ -1581,11 +1609,17 @@ private fun EarlierRow(
             )
             // Same-size swap: the new text fades in over the old, nothing reflows.
             SameSizeSwap(secondary) { text ->
-                Text(text, fontSize = 13.sp, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text,
+                    fontSize = if (grouped) 12.sp else 13.sp,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SameSizeSwap(time) { text -> Text(text, fontSize = 12.sp, color = colors.outline) }
+            SameSizeSwap(time) { text -> Text(text, fontSize = if (grouped) 11.5.sp else 12.sp, color = colors.outline) }
             Box(Modifier.size(8.dp).background(if (unread) Energy.CyanInk else Color.Transparent, CircleShape))
         }
     }

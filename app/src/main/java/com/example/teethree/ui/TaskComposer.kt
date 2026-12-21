@@ -117,6 +117,8 @@ internal fun TaskComposer(
     takeover: (@Composable (startVoice: (() -> Unit)?) -> Unit)? = null,
     /** A message the agent guesses comes next: it shows while the composer is empty. */
     suggestion: String? = null,
+    /** Takes the voice dock's context row, e.g. the new task's model switch. */
+    dockHeader: (@Composable () -> Unit)? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -233,6 +235,7 @@ internal fun TaskComposer(
                 hasTopContent = draft.attachments.isNotEmpty() || draft.context != null,
                 liveStep = liveStep,
                 liveHint = liveHint,
+                header = dockHeader,
                 topContent = {
                     AttachmentStrip(draft.attachments, attachmentRemovalEnabled, onRemoveAttachment)
                     ComposerContextStrip(draft.context, attachmentRemovalEnabled, onRemoveContext)
@@ -273,8 +276,8 @@ internal fun TaskComposer(
             // composer is not resin, so while the agent works or waits it throws that light itself.
             modifier = Modifier
                 .ambientLight(
-                    if (energy == EnergyMode.NeedsYou) Auro.RoseGlow else Auro.VioletGlow,
-                    AmbientGlow(.5f, reachX = 56.dp, reachY = 88.dp).takeIf { energy != EnergyMode.Idle },
+                    if (energy == EnergyMode.NeedsYou) Auro.Rose else Auro.Composer,
+                    AmbientGlow(.62f, spread = .55f).takeIf { energy != EnergyMode.Idle },
                     cornerRadius = 24.dp,
                 )
                 .agentPanel(24.dp),

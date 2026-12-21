@@ -67,7 +67,6 @@ import com.example.teethree.data.LinkCard
 import com.example.teethree.data.LinkedMachine
 import com.example.teethree.data.SecretCard
 import com.example.teethree.data.T3Repository
-import com.example.teethree.data.ThreadHandoff
 import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -613,72 +612,3 @@ private fun feedbackKindLabel(kind: String) =
         "wrong_docs" -> "Wrong docs"
         else -> "Other"
     }
-
-/**
- * Where a thread is going, above its composer: waiting for its turn to end (it can still stay),
- * on its way, moved (it carries on there and only reads here), or a move that failed.
- */
-@Composable
-internal fun HandoffBanner(threadId: String, handoff: ThreadHandoff, modifier: Modifier = Modifier) {
-    val actions = LocalAgentCardActions.current
-    val scope = rememberCoroutineScope()
-    var busy by remember(handoff.handoffId) { mutableStateOf(false) }
-    var error by remember(handoff.handoffId) { mutableStateOf<String?>(null) }
-    val (text, action) =
-        when (handoff.state) {
-            "pending" -> "Moving to ${handoff.label} when this turn ends" to "Keep it here"
-            "departing" -> "Moving to ${handoff.label}…" to null
-            "departed" -> "Moved to ${handoff.label}. It carries on there and only reads here." to null
-            else ->
-                "Couldn't move to ${handoff.label}" +
-                    (handoff.lastError?.let { ": $it" } ?: ".") to "Dismiss"
-        }
-    androidx.compose.material3.Surface(
-        modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 8.dp).testTag("handoff-banner"),
-        shape = RoundedCornerShape(20.dp),
-        color = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerHigh,
-    ) {
-        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Outlined.SwapHoriz,
-                    null,
-                    Modifier.size(18.dp),
-                    tint = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text,
-                    Modifier.weight(1f).padding(start = 10.dp, end = 4.dp),
-                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                )
-                if (action != null && actions != null && handoff.handoffId.isNotBlank())
-                    TextButton(
-                        onClick = {
-                            busy = true
-                            error = null
-                            scope.launch {
-                                try {
-                                    actions.cancelHandoff(threadId, handoff.handoffId)
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (failure: Exception) {
-                                    error = failure.message ?: "That didn't go through. Try again."
-                                } finally {
-                                    busy = false
-                                }
-                            }
-                        },
-                        enabled = !busy,
-                    ) { Text(action) }
-            }
-            error?.let {
-                Text(
-                    it,
-                    Modifier.padding(start = 28.dp, top = 2.dp),
-                    style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.error,
-                )
-            }
-        }
-    }
-}
