@@ -3,7 +3,9 @@
 What changed in each version of Teethree, newest first. APKs are on the
 [releases page](https://github.com/vorcigernix/teethree/releases).
 
-## Unreleased
+## 1.2 (21 December 2026)
+
+Everything since 1.1. [Release notes with screenshots](docs/releases/1.2.md).
 
 ### Light
 
@@ -89,11 +91,11 @@ What changed in each version of Teethree, newest first. APKs are on the
   menu. You can then settle, snooze or wake, pin, mark unread, archive or delete them in one
   go. Settling and archiving can be undone from the snackbar; deleting asks first. Only chats
   on the machine you're connected to can be picked.
-- Thread groups, on machines that have them turned on (Settings → Threads → Thread groups).
-  Chats in a group list together under its name in Earlier, in Settled and in search results,
-  across projects. Tap a group's heading to fold it away; groups of settled or snoozed chats
-  start folded. Add chats to a group from the selection menu or from a conversation's
-  settings. The heading's menu renames a group or ungroups it.
+- Thread groups, on machines that have them turned on (Threads → Thread groups in the
+  environment's settings). Chats in a group list together under its name in Earlier, in
+  Settled and in search results, across projects. Tap a group's heading to fold it away;
+  groups of settled or snoozed chats start folded. Add chats to a group from the selection
+  menu or from a conversation's settings. The heading's menu renames a group or ungroups it.
 - The attach button can take a photo. **Take photo** opens your camera app; the photo is sent
   at most 2000 px on a side and without the place it was taken, and isn't kept on the phone.
   Images you pick are shrunk to the same size when they're bigger, as the desktop does,
@@ -105,10 +107,10 @@ What changed in each version of Teethree, newest first. APKs are on the
   something else, Teethree asks before replacing it. Hidden characters are taken out of the
   prompt, and you're warned when there were any.
 - When the agent finishes, the empty message box can show what you'd probably ask next, on
-  machines with **Suggest next prompt** turned on (Settings → Threads, here or on the desktop).
-  Type a space (or Tab on a keyboard) or tap **Space to use** to put it in the box; in the
-  voice dock, tap it. You can edit it before you send. It goes away once you send anything
-  else.
+  machines with **Suggest next prompt** turned on (under Threads in the environment's
+  settings, here or on the desktop). Type a space (or Tab on a keyboard) or tap **Space to
+  use** to put it in the box; in the voice dock, tap it. You can edit it before you send. It
+  goes away once you send anything else.
 - The last reply of each finished run has Copy and Share buttons, so you can send the agent's
   answer to another app.
 - You can snooze a chat indefinitely, as on the desktop, and one snoozed that way reads
