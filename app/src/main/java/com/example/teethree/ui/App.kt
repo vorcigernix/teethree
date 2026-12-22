@@ -506,7 +506,7 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                     thread = tabletopThread,
                     projectLabel =
                         repository.projects.find { it.id == tabletopThread.projectId }?.title,
-                    modelLabel = tabletopThread.modelSelection.model,
+                    modelLabel = selectedModelName(repository.providers, tabletopThread.modelSelection),
                     modeLabel =
                         when (tabletopThread.runtimeMode) {
                             "approval-required" -> "Ask first"

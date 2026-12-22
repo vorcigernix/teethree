@@ -3,6 +3,14 @@
 What changed in each version of Teethree, newest first. APKs are on the
 [releases page](https://github.com/vorcigernix/teethree/releases).
 
+## Unreleased
+
+- A chat's header, its composer and the tabletop screen of a half-folded foldable name the
+  model as the model switch does, such as "GPT-5.5". Before, they showed its id, such as
+  "gpt-5.5". New task uses the same short name too: "Opus 4.6" rather than "Claude Opus 4.6".
+- On the tabletop screen, the line over the agent's reply says "Needs your OK" while a request
+  waits on you, or "Subagent needs you", as the chat header does. Before, it said "Working…".
+
 ## 1.2 (21 December 2026)
 
 Everything since 1.1. [Release notes with screenshots](docs/releases/1.2.md).

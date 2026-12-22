@@ -70,6 +70,17 @@ class ModelSwitchTest {
     }
 
     @Test
+    fun everyPlaceNamesTheModelAsTheSwitchDoes() {
+        val claude = T3Provider("claude", "Claude", listOf(T3Model("opus", "Claude Opus 4.6", isDefault = true)), available = true)
+        val providers = listOf(codex, claude)
+        assertEquals("GPT-5.5", selectedModelName(providers, ModelSelection("codex", "gpt-5.5")))
+        assertEquals("Opus 4.6", selectedModelName(providers, ModelSelection("claude", "opus")))
+        // A model the catalogue lost, or a provider that is not there: its id.
+        assertEquals("gpt-9", selectedModelName(providers, ModelSelection("codex", "gpt-9")))
+        assertEquals("gpt-5.5", selectedModelName(emptyList(), ModelSelection("codex", "gpt-5.5")))
+    }
+
+    @Test
     fun providerNamesComeOffTheFrontOfModelNames() {
         val claude = T3Provider("claude", "Claude", listOf(T3Model("opus", "Claude Opus 4.6", isDefault = true)), available = true)
         assertEquals("Opus 4.6", shortModelName(claude.models.first(), "opus", claude))

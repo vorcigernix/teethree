@@ -113,11 +113,8 @@ internal fun WorkspaceTaskComposer(
     val defaults = effectiveProjectDefaults(config, project)
     val inherited = defaults.modelSelection?.let(::parseModelSelection)
     val name =
-        current.providers
-            .find { foreground && it.instanceId == inherited?.instanceId }
-            ?.models
-            ?.find { it.slug == inherited?.model }
-            ?.name ?: inherited?.model ?: "Choose model"
+        inherited?.let { selectedModelName(current.providers.takeIf { foreground }.orEmpty(), it) }
+            ?: "Choose model"
     val owner = app.connections.find { it.id == target?.connectionId }
     val scopes = source?.scopes?.takeIf { it.isNotEmpty() } ?: owner?.scopes.orEmpty()
     val draftKey = "${target?.connectionId.orEmpty()}:new"
@@ -398,7 +395,7 @@ internal fun NewConversationScreen(
                         (workspaceType == "root" || workspaceValue.isNotBlank()),
                 busyLabel = busyLabel,
                 onCancelTransfer = onCancelTransfer,
-                modelLabel = selectedModel?.name ?: "Choose model",
+                modelLabel = selectedModel?.let { shortModelName(it, it.slug, provider) } ?: "Choose model",
                 modeLabel = runtimeModes.first { it.first == runtimeMode }.second,
                 onModelOptions = { showAdvanced = !showAdvanced },
                 onModeOptions = { showAdvanced = !showAdvanced },

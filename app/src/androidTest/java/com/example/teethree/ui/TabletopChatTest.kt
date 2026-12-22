@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -100,6 +101,10 @@ class TabletopChatTest {
         compose.onNodeWithTag("tabletop-chat").assertIsDisplayed()
         compose.onNodeWithText("Explored 2 files").assertIsDisplayed()
         compose.onNodeWithText("Say “allow” or “no”").assertIsDisplayed()
+        // The run waits on you, not on its work: the line over the reply says so, as the chat
+        // header does.
+        compose.onNodeWithTag("tabletop-state").assertTextEquals("Needs your OK")
+        compose.onNodeWithText("Working…").assertDoesNotExist()
         compose.onNodeWithText("Always").performClick()
         compose.onNodeWithText("Confirm").assertIsDisplayed()
         compose.runOnIdle { assertEquals(emptyList<String>(), responses) }
@@ -150,6 +155,7 @@ class TabletopChatTest {
     @Test
     fun aRunThatFollowUpsWaitForSaysWhenItHearsYou() {
         showTabletop(thread.copy(activeRunId = "run"))
+        compose.onNodeWithTag("tabletop-state").assertTextEquals("Working…")
         compose.onNodeWithText("Talk to it. It hears you when this run ends.").assertIsDisplayed()
     }
 
@@ -160,8 +166,11 @@ class TabletopChatTest {
             thread.copy(status = "completed", runningSubagentCount = 1),
             asking = "Subagent needs you", onOpen = { opened++ },
         )
-        // The work is blocked on you: that comes before "1 subagent running".
-        compose.onNodeWithText("Subagent needs you").assertIsDisplayed()
+        // The work is blocked on you: that comes before "1 subagent running", on the card and in
+        // the line over the reply.
+        compose.onNodeWithText("It has stopped on something only you can settle.").assertIsDisplayed()
+        compose.onNodeWithTag("tabletop-state").assertTextEquals("Subagent needs you")
+        compose.onNodeWithText("Working…").assertDoesNotExist()
         compose.onNodeWithText("1 subagent running").assertDoesNotExist()
         compose.onNodeWithText("Open it").performClick()
         compose.runOnIdle { assertEquals(1, opened) }

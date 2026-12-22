@@ -21,7 +21,9 @@ import com.example.teethree.data.ComposerDraft
 import com.example.teethree.data.ApprovalOption
 import com.example.teethree.data.ModelSelection
 import com.example.teethree.data.RuntimeRequest
+import com.example.teethree.data.T3Model
 import com.example.teethree.data.T3Project
+import com.example.teethree.data.T3Provider
 import com.example.teethree.data.T3Thread
 import com.example.teethree.data.TimelineItem
 import kotlinx.serialization.json.Json
@@ -76,6 +78,7 @@ class SubagentsUiTest {
     private var asking by mutableStateOf<String?>(null)
     private var childWorking by mutableStateOf(false)
     private var steers by mutableStateOf(false)
+    private var providers by mutableStateOf(emptyList<T3Provider>())
     private var height by mutableStateOf(915.dp)
     private var width by mutableStateOf(412.dp)
     private val opened = mutableListOf<String>()
@@ -102,7 +105,7 @@ class SubagentsUiTest {
                             onLoadOlder = {}, projectLabel = "showcase",
                             subagents = subagents, onOpenSubagent = { opened += it },
                             subagentAsking = asking, childWorking = childWorking,
-                            steersFollowUps = steers,
+                            steersFollowUps = steers, providers = providers,
                         )
                     }
                 }
@@ -305,6 +308,25 @@ class SubagentsUiTest {
         childWorking = false
         compose.onNodeWithText("Running · Codex high").assertDoesNotExist()
         compose.onNodeWithText("Stop").assertDoesNotExist()
+    }
+
+    @Test
+    fun theHeaderAndTheKeyboardComposerNameTheModelAsTheSwitchDoes() {
+        // The catalogue knows the model: both say its name, never its id.
+        providers =
+            listOf(T3Provider("codex", "Codex", listOf(T3Model("gpt-5.5", "GPT-5.5", isDefault = true)), available = true))
+        thread =
+            parked.copy(
+                status = "running", activeRunId = "run", pendingBackgroundTasks = tasks("[]"),
+                modelSelection = ModelSelection("codex", "gpt-5.5"),
+            )
+        subagents = emptyList()
+        voiceFirst = false
+        showChat()
+        compose.onNodeWithText("Running · GPT-5.5").assertIsDisplayed()
+        compose.onNodeWithText("GPT-5.5").assertIsDisplayed()
+        compose.onNodeWithText("Running · gpt-5.5").assertDoesNotExist()
+        compose.onNodeWithText("gpt-5.5").assertDoesNotExist()
     }
 
     @Test

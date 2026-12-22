@@ -160,6 +160,8 @@ internal fun TabletopChat(
             SpokenReply(
                 speaking = conversation.speakingId != null,
                 working = thread.isWorking(),
+                // Stopped on you, here or one conversation down: in the chat header's words.
+                waiting = if (pendingRequests.isNotEmpty()) "Needs your OK" else asking,
                 reply = reply?.let { speechText(it.text) }.orEmpty(),
                 segment = lastSegment,
                 modifier = Modifier.weight(1f),
@@ -242,6 +244,8 @@ private fun lastActivitySegment(timeline: List<TimelineItem>): List<TimelineItem
 private fun SpokenReply(
     speaking: Boolean,
     working: Boolean,
+    /** What waits on you, if anything: a run that waits is not working, so it says this instead. */
+    waiting: String?,
     reply: String,
     segment: List<TimelineItem>,
     modifier: Modifier = Modifier,
@@ -253,18 +257,31 @@ private fun SpokenReply(
             Modifier.fillMaxSize().padding(horizontal = sidePadding, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically),
         ) {
-            if (speaking || working)
+            if (speaking || waiting != null || working)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (speaking) SpeakingWave(barWidth = 4.dp, maxHeight = 24.dp)
-                    else AuroSpinner(size = 18.dp)
+                    when {
+                        speaking -> SpeakingWave(barWidth = 4.dp, maxHeight = 24.dp)
+                        waiting != null -> EnergyOrb(EnergyMode.NeedsYou, size = 18.dp)
+                        else -> AuroSpinner(size = 18.dp)
+                    }
                     Text(
-                        if (speaking) "Speaking" else "Working…",
+                        when {
+                            speaking -> "Speaking"
+                            waiting != null -> waiting
+                            else -> "Working…"
+                        },
+                        Modifier.testTag("tabletop-state"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (speaking) voiceInk() else workingInk(),
+                        color =
+                            when {
+                                speaking -> voiceInk()
+                                waiting != null -> attentionInk()
+                                else -> workingInk()
+                            },
                     )
                 }
             // Long replies shrink to fit the half instead of scrolling out of reach.

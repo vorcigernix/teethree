@@ -282,6 +282,8 @@ fun ChatScreen(
     val approval = conversation.approval
     val speakingId = conversation.speakingId
     val handleVoice = conversation.handle
+    // The header and the composer name the model as the dock's model switch does.
+    val modelName = selectedModelName(providers, thread.modelSelection)
     val canvasColor =
         if (embedded) MaterialTheme.colorScheme.surfaceContainerLowest
         else MaterialTheme.colorScheme.surface
@@ -339,7 +341,7 @@ fun ChatScreen(
                             val activeSubagents =
                                 if (working) maxOf(subagents.count { it.state == SubagentState.Active }, thread.subagentsRunning())
                                 else 0
-                            val model = thread.modelSelection.model
+                            val model = modelName
                             // It carries on on another machine: nothing runs or asks here now.
                             val moved = thread.handoff?.takeIf { it.state == "departed" }
                             Row(verticalAlignment = Alignment.CenterVertically,
@@ -620,7 +622,7 @@ fun ChatScreen(
                                 (draft.text.isNotBlank() || draft.attachments.isNotEmpty()),
                         busyLabel = busyLabel,
                         onCancelTransfer = onCancelTransfer,
-                        modelLabel = thread.modelSelection.model,
+                        modelLabel = modelName,
                         // Same chips as the new-task dock, so the dock reads as one control.
                         projectLabel = projectLabel,
                         modeLabel =

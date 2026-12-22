@@ -90,6 +90,15 @@ internal fun shortModelName(model: T3Model?, slug: String, provider: T3Provider?
     else name
 }
 
+/**
+ * The model [selection] names, as the switch names it, for every other place that says which model
+ * a conversation uses: "GPT-5.5", not its id "gpt-5.5". A model the catalogue lost keeps its id.
+ */
+internal fun selectedModelName(providers: List<T3Provider>, selection: ModelSelection): String {
+    val provider = providers.find { it.instanceId == selection.instanceId }
+    return shortModelName(provider?.models?.find { it.slug == selection.model }, selection.model, provider)
+}
+
 /** What the switch shows for the model at work: "Codex · high", or just the name. */
 internal fun activeModelLabel(provider: T3Provider, selection: ModelSelection): String {
     val model = provider.models.find { it.slug == selection.model }
