@@ -44,6 +44,8 @@ object AgentNotifications {
     private const val STORE = "t3-agent-notifications"
     private const val ACTIVITY_CHANNEL = "agent-activity"
     private const val ALERT_CHANNEL = "agent-alerts"
+    private const val WATCH_CHANNEL = "agent-watch"
+    private const val LOCAL_GROUP = "t3-agent-local"
     private const val ACTIVITY_TAG = "t3-agent-activity"
     private const val ALERT_TAG = "t3-agent-alert"
     private const val ACTIVITY_ID = 73001
@@ -138,9 +140,83 @@ object AgentNotifications {
         if (registered && NotificationManagerCompat.from(context).areNotificationsEnabled()) {
             channels(context)
             val scheme = prefs.getString("scheme", "t3code") ?: "t3code"
-            if (prefs.getBoolean("alerts", true)) showAlert(context, prefs, scheme, data)
-            updateActivity(context, prefs, scheme, data, updatedAt)
+            // A machine the app follows live already raised this alert itself, and its own card
+            // stands in for the relay's while a watch is on.
+            val followed =
+                data["alert_path"]?.let(::parseThreadPath)?.environmentId in watchedEnvironments
+            if (prefs.getBoolean("alerts", true) && !followed)
+                showAlert(context, prefs, scheme, data)
+            if (!localCardShowing) updateActivity(context, prefs, scheme, data, updatedAt)
         }
+    }
+
+    /** Machines whose conversations the app follows over its own live connection. */
+    @Volatile internal var watchedEnvironments: Set<String> = emptySet()
+
+    /** The watch service shows its own live card. */
+    @Volatile internal var localCardShowing: Boolean = false
+
+    /**
+     * An alert the app raises from its own connection, by the rules a pushed one follows: never
+     * for the conversation on screen, and never twice for the same change.
+     */
+    @Synchronized
+    internal fun alertLocally(
+        context: Context,
+        id: String,
+        title: String,
+        body: String,
+        path: String?,
+    ) {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        channels(context)
+        val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+        val data = buildMap {
+            put("alert_id", id)
+            put("alert_title", title)
+            put("alert_body", body)
+            put("alert_group", LOCAL_GROUP)
+            if (path != null) put("alert_path", path)
+        }
+        showAlert(context, prefs, "teethree", data)
+    }
+
+    /**
+     * The watch service's notification. With the ongoing card on, it is that card, promoted to a
+     * Live Update while an agent works; with it off, a quiet line Android still requires.
+     */
+    internal fun watchNotification(
+        context: Context,
+        data: Map<String, String>,
+        active: Boolean,
+        card: Boolean,
+    ): Notification {
+        channels(context)
+        val presentation = ActivityPresentation(data, active)
+        val open = contentIntent(context, "teethree", data["activity_path"], AgentWatchService.NOTIFICATION_ID)
+        val builder =
+            base(context, if (card) ACTIVITY_CHANNEL else WATCH_CHANNEL)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                // Live Updates must remain uncolorized to qualify for promotion.
+                .setColorized(false)
+                .setContentIntent(open)
+        if (card) builder.setRequestPromotedOngoing(active).setShortCriticalText(presentation.chip)
+        presentation.applyTo(builder, context)
+        val action = presentation.action
+        if (card && action != null && open != null) builder.addAction(0, action, open)
+        return builder.build()
+    }
+
+    /** What the watch service shows when it has to go foreground only to stop. */
+    internal fun watchFallback(context: Context): Notification {
+        channels(context)
+        return base(context, WATCH_CHANNEL)
+            .setContentTitle("Agent activity")
+            .setOngoing(true)
+            .setSilent(true)
+            .build()
     }
 
     private fun showAlert(
@@ -329,6 +405,13 @@ object AgentNotifications {
                         "Ongoing agent activity",
                         NotificationManager.IMPORTANCE_LOW,
                     ),
+                    // Android needs a notification while the app stays connected for you; with
+                    // the ongoing card off, this quiet one is it.
+                    NotificationChannel(
+                        WATCH_CHANNEL,
+                        "Staying connected",
+                        NotificationManager.IMPORTANCE_MIN,
+                    ),
                 )
             )
     }
@@ -356,13 +439,13 @@ object AgentNotifications {
         path: String?,
         id: Int,
     ): PendingIntent? {
-        val route = normalizedThreadPath(path) ?: "/"
+        val route = normalizedThreadPath(path)
         val intent =
             context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return null
-        intent
-            .setAction(Intent.ACTION_VIEW)
-            .setData(Uri.parse("$scheme:/$route"))
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        // Without a conversation to open, just bring the app forward: a bare teethree:// link
+        // would read as a pairing link.
+        if (route != null) intent.setAction(Intent.ACTION_VIEW).setData(Uri.parse("$scheme:/$route"))
+        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         return PendingIntent.getActivity(
             context,
             id,

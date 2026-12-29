@@ -159,7 +159,7 @@ fun AwarenessSettingsScreen(
                         )
                         SwitchRow(
                             "Ongoing agent activity",
-                            "Quiet live card with Open and Dismiss actions.",
+                            "A live card while an agent works, with an Open action.",
                             checked = preferences.ongoingEnabled,
                             onChange = { update(preferences.copy(ongoingEnabled = it)) },
                             divider = permission,
@@ -183,11 +183,13 @@ fun AwarenessSettingsScreen(
                     }
                 }
                 Note(
-                    if (!configured)
-                        "Background push requires T3 Connect and Firebase config in this build."
-                    else
-                        registrationStatus
-                            ?: "Sign into T3 Connect to register this device for agent updates."
+                    "While an agent works on the machine you're connected to, Teethree stays " +
+                        "connected after you leave the app, so alerts reach you in the background. " +
+                        if (!configured)
+                            "Alerts with the app closed need T3 Connect and Firebase config in this build."
+                        else
+                            registrationStatus
+                                ?: "Sign into T3 Connect to get alerts with the app closed too."
                 )
                 Section("Home-screen widget") {
                     KitCard {

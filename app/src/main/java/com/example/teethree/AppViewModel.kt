@@ -10,9 +10,11 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.example.teethree.awareness.AgentAwarenessRegistration
 import com.example.teethree.awareness.AgentNotifications
+import com.example.teethree.awareness.AgentWatch
 import com.example.teethree.awareness.AwarenessRoute
 import com.example.teethree.awareness.SubscriptionWidgetPublisher
 import com.example.teethree.awareness.buildSubscriptionUsageSnapshot
+import com.example.teethree.awareness.watchedEnvironments
 import com.example.teethree.data.AndroidContextClipboard
 import com.example.teethree.data.AttachmentTransfers
 import com.example.teethree.data.BulkThreadAction
@@ -171,6 +173,8 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
         )
     val awareness =
         AgentAwarenessRegistration(application, viewModelScope, cloud.account.state, cloud.relay)
+    /** Raises agent alerts from the app's own connections, and stays connected off screen. */
+    private val watch = AgentWatch(application, viewModelScope)
     private val mutableUsage =
         MutableStateFlow(SubscriptionWidgetPublisher.cachedSnapshot(application))
     val usage = mutableUsage.asStateFlow()
@@ -308,6 +312,15 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
                         workspaces.update(saved.first, saved.second, account, foreground, archived)
                 }
                 .collect {}
+        }
+        viewModelScope.launch {
+            combine(
+                    workspaces.environments,
+                    state.map { it.activeConnectionId }.distinctUntilChanged(),
+                ) { shells, selected ->
+                    watchedEnvironments(shells, selected, java.time.Instant.now())
+                }
+                .collect(watch::observe)
         }
         viewModelScope.launch {
             try {
@@ -1600,6 +1613,7 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
         }
         workspaceForeground.value = value
         AgentNotifications.setAppForeground(value)
+        watch.setForeground(value)
         usageRefreshJob?.cancel()
         if (value)
             usageRefreshJob = viewModelScope.launch {
@@ -1904,6 +1918,7 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
                 state.value.activeConnectionId != owner
         )
             throw CancellationException("The environment changed.")
+        watch.noteSend()
         repository.sendMessage(
             threadId,
             prepared.text,
@@ -1937,6 +1952,7 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
             draft.text.lineSequence().firstOrNull(String::isNotBlank)?.take(80)
                 ?: draft.attachments.firstOrNull()?.name
                 ?: "New conversation"
+        watch.noteSend()
         val id =
             try {
                 repository.launchThread(
@@ -2068,6 +2084,7 @@ class AppViewModel(application: Application, private val savedState: SavedStateH
     }
 
     override fun onCleared() {
+        watch.close()
         workspaces.close()
         awareness.close()
         repository.disconnect()

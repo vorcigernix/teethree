@@ -5,6 +5,13 @@ What changed in each version of Teethree, newest first. APKs are on the
 
 ## Unreleased
 
+- Agent alerts now work without T3 Connect push. The app raises them itself from its own
+  connection: approvals, questions, finished work and failures. The old rules still hold: no
+  alert for the chat on screen, and with "Only when a thread needs you" on, no alert for
+  finished work. Leave the app while an agent works on the machine you're connected to, and
+  Teethree stays connected until the work is done, with the live agent card showing meanwhile.
+  Before, alerts came only as pushes from T3's relay, which builds without its Firebase config
+  never receive.
 - A chat's header, its composer and the tabletop screen of a half-folded foldable name the
   model as the model switch does, such as "GPT-5.5". Before, they showed its id, such as
   "gpt-5.5". New task uses the same short name too: "Opus 4.6" rather than "Claude Opus 4.6".
