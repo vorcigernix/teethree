@@ -60,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -193,6 +194,8 @@ fun ChatScreen(
     onOpenMoved: (() -> Unit)? = null,
     /** Starts a copy of a moved thread on this machine, and opens it. */
     onForkHere: (suspend () -> Unit)? = null,
+    /** Loads the pictures the conversation shows; without one they stay words. */
+    messageImages: com.example.teethree.data.MessageImageLoader? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     // A message sent while there's a suggestion moves past it: it doesn't come back for that
@@ -780,92 +783,94 @@ fun ChatScreen(
                         TextButton(onClick = { supervise(SupervisionCommand.Next) }) { Text("Skip") }
                     TextButton(onClick = onEndReview) { Text("End review") }
                 }
-                ChatTimeline(
-                    timeline,
-                    // While you dictate, the listening sheet's scrim is what makes the conversation recede.
-                    Modifier.weight(1f).fillMaxWidth(),
-                    list = timelineList,
-                    speakingItemId = speakingId,
-                    onSkipSpeaking = conversation.skipSpeaking,
-                    planLive = when {
-                        !connected -> PlanLive.None
-                        pendingRequests.isNotEmpty() -> PlanLive.WaitingOnYou
-                        thread.isWorking() || childWorking -> PlanLive.Working
-                        else -> PlanLive.None
-                    },
-                    onReviewChanges = if (loadDiff != null && connected && !loading) reviewDiff else null,
-                    reviewable = reviewable,
-                    reviewing = diffLoading,
-                    // The agent's own run: once it is over its changes are in, though work it
-                    // handed off may still be going.
-                    turnRunning = thread.ownRunLive() || childWorking,
-                    loading = loading,
-                    hasOlderMessages = hasOlderMessages,
-                    historyLoading = historyLoading,
-                    historyRevision = historyRevision,
-                    historyFailed = error != null && connected,
-                    onLoadOlder = onLoadOlder,
-                    onOpenAttachment = onOpenAttachment,
-                    onOpenMcpApp = onOpenMcpApp,
-                    renderMcpApp = renderMcpApp,
-                    searchJump = searchJump?.takeIf { it.threadId == thread.id },
-                    onSearchJumpFinished = onSearchJumpFinished,
-                    onLoadThrough = onLoadThrough,
-                    bottomPadding = dockPadding + 12.dp,
-                    footer =
-                        if (pendingRequests.any { it != dockRequest } || queued.isNotEmpty() || pendingReplies.isNotEmpty())
-                            ({
-                                Column(
-                                    Modifier.fillMaxWidth()
-                                        .padding(
-                                            top = if (pendingRequests.none { it != dockRequest }) 0.dp else TimelineBlockGap
-                                        ),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    pendingRequests.filter { it != dockRequest }.forEach { request ->
-                                        key(request.id) {
-                                            // Usable while connecting too; the reply waits for the link.
-                                            RequestCard(
-                                                request,
-                                                (canOperate || canQueue) &&
-                                                    !busy &&
-                                                    request.canRespond &&
-                                                    pendingReplies.none { it.request.id == request.id },
-                                                onRespond,
-                                                onAnswer,
-                                                voiceHints = inputMode.voice && composerEditable,
-                                                spokenLabels = handsFree,
-                                                onAnswerFocus = { answeringInCard = it },
-                                            )
-                                        }
-                                    }
-                                    pendingReplies.forEach { reply ->
-                                        val sending = sendingReply == reply.commandId
-                                        Text(reply.request.prompt, maxLines = 2)
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                when {
-                                                    sending -> "Sending reply…"
-                                                    connected -> "Reply pending"
-                                                    else -> "Sends when connected"
-                                                },
-                                                Modifier.weight(1f),
-                                            )
-                                            if (!sending) {
-                                                if (connected) TextButton(onClick = onRetryDelivery) { Text("Retry") }
-                                                TextButton(onClick = { onCancelReply(reply) }) { Text("Cancel") }
+                CompositionLocalProvider(LocalMessageImages provides messageImages) {
+                    ChatTimeline(
+                        timeline,
+                        // While you dictate, the listening sheet's scrim is what makes the conversation recede.
+                        Modifier.weight(1f).fillMaxWidth(),
+                        list = timelineList,
+                        speakingItemId = speakingId,
+                        onSkipSpeaking = conversation.skipSpeaking,
+                        planLive = when {
+                            !connected -> PlanLive.None
+                            pendingRequests.isNotEmpty() -> PlanLive.WaitingOnYou
+                            thread.isWorking() || childWorking -> PlanLive.Working
+                            else -> PlanLive.None
+                        },
+                        onReviewChanges = if (loadDiff != null && connected && !loading) reviewDiff else null,
+                        reviewable = reviewable,
+                        reviewing = diffLoading,
+                        // The agent's own run: once it is over its changes are in, though work it
+                        // handed off may still be going.
+                        turnRunning = thread.ownRunLive() || childWorking,
+                        loading = loading,
+                        hasOlderMessages = hasOlderMessages,
+                        historyLoading = historyLoading,
+                        historyRevision = historyRevision,
+                        historyFailed = error != null && connected,
+                        onLoadOlder = onLoadOlder,
+                        onOpenAttachment = onOpenAttachment,
+                        onOpenMcpApp = onOpenMcpApp,
+                        renderMcpApp = renderMcpApp,
+                        searchJump = searchJump?.takeIf { it.threadId == thread.id },
+                        onSearchJumpFinished = onSearchJumpFinished,
+                        onLoadThrough = onLoadThrough,
+                        bottomPadding = dockPadding + 12.dp,
+                        footer =
+                            if (pendingRequests.any { it != dockRequest } || queued.isNotEmpty() || pendingReplies.isNotEmpty())
+                                ({
+                                    Column(
+                                        Modifier.fillMaxWidth()
+                                            .padding(
+                                                top = if (pendingRequests.none { it != dockRequest }) 0.dp else TimelineBlockGap
+                                            ),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        pendingRequests.filter { it != dockRequest }.forEach { request ->
+                                            key(request.id) {
+                                                // Usable while connecting too; the reply waits for the link.
+                                                RequestCard(
+                                                    request,
+                                                    (canOperate || canQueue) &&
+                                                        !busy &&
+                                                        request.canRespond &&
+                                                        pendingReplies.none { it.request.id == request.id },
+                                                    onRespond,
+                                                    onAnswer,
+                                                    voiceHints = inputMode.voice && composerEditable,
+                                                    spokenLabels = handsFree,
+                                                    onAnswerFocus = { answeringInCard = it },
+                                                )
                                             }
                                         }
+                                        pendingReplies.forEach { reply ->
+                                            val sending = sendingReply == reply.commandId
+                                            Text(reply.request.prompt, maxLines = 2)
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    when {
+                                                        sending -> "Sending reply…"
+                                                        connected -> "Reply pending"
+                                                        else -> "Sends when connected"
+                                                    },
+                                                    Modifier.weight(1f),
+                                                )
+                                                if (!sending) {
+                                                    if (connected) TextButton(onClick = onRetryDelivery) { Text("Retry") }
+                                                    TextButton(onClick = { onCancelReply(reply) }) { Text("Cancel") }
+                                                }
+                                            }
+                                        }
+                                        queued.forEachIndexed { index, message ->
+                                            QueuedBubble(message, sendingQueued && index == 0,
+                                                queueFailed && index == 0, connected, onRetryDelivery,
+                                                { onDropQueued(index) }, { onEditQueued(index) })
+                                        }
                                     }
-                                    queued.forEachIndexed { index, message ->
-                                        QueuedBubble(message, sendingQueued && index == 0,
-                                            queueFailed && index == 0, connected, onRetryDelivery,
-                                            { onDropQueued(index) }, { onEditQueued(index) })
-                                    }
-                                }
-                            })
-                        else null,
-                )
+                                })
+                            else null,
+                    )
+                }
             }
             // Over the top of the conversation, so it never pushes anything down.
             WaitingProgressLine(Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp))

@@ -87,6 +87,7 @@ import com.example.teethree.awareness.AwarenessRoute
 import com.example.teethree.awareness.HostedAppHost
 import com.example.teethree.awareness.parseAwarenessRoute
 import com.example.teethree.data.ChatAttachment
+import com.example.teethree.data.MessageImageLoader
 import com.example.teethree.data.ComposerContextSelection
 import com.example.teethree.data.ComposerDraft
 import com.example.teethree.data.ConnectionStatus
@@ -1388,6 +1389,10 @@ fun T3App(model: AppViewModel, incomingLink: String?, onLinkConsumed: () -> Unit
                                                                 busyLabel = app.busyLabel,
                                                                 canOperate = canOperate,
                                                                 connected = connected,
+                                                                messageImages =
+                                                                    remember(model.repository, selectedThread.id, connected) {
+                                                                        MessageImageLoader(model.repository, selectedThread.id)
+                                                                    },
                                                                 error = repository.error,
                                                                 onBack = {
                                                                     if (parentId != null) model.selectThread(parentId) else showList()

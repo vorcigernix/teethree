@@ -587,15 +587,20 @@ private fun TimelineRow(
                 }
             }
             ComposerContextStrip(item.context, enabled = false, onRemove = null)
-            if (item.attachments.isNotEmpty())
+            if (item.attachments.isNotEmpty()) {
+                val pictures = LocalMessageImages.current
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(item.attachments, key = { it.id }) { attachment ->
-                        AssistChip(
-                            onClick = { onOpenAttachment(attachment) },
-                            label = { Text(attachment.name) },
-                        )
+                        if (pictures != null && attachment.isPicture())
+                            AttachmentThumbnail(attachment, pictures) { onOpenAttachment(attachment) }
+                        else
+                            AssistChip(
+                                onClick = { onOpenAttachment(attachment) },
+                                label = { Text(attachment.name) },
+                            )
                     }
                 }
+            }
             // What the turn set out to do sits under the request; what it changed, under the reply.
             if (user && plan != null)
                 PlanCard(planSteps(plan), planLive, Modifier.padding(top = TimelineBlockGap))

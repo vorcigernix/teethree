@@ -45,6 +45,9 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.teethree.data.MessageImageSource
+import com.example.teethree.data.classifyMessageImage
+import com.example.teethree.data.isPicture
 import com.example.teethree.data.threadSearchOffsets
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +82,7 @@ private data class ParsedMessage(
     val source: String,
     val document: Node,
     val find: MarkdownFind?,
+    val pictures: Boolean,
     val target: MarkdownFindTarget?,
 )
 
@@ -96,19 +100,22 @@ private class MarkdownFindPosition(private val onPosition: (Float?) -> Unit) {
     }
 }
 
-internal fun findMarkdownTarget(document: Node, find: MarkdownFind?): MarkdownFindTarget? {
+/** [pictures]: pictures show as themselves, so their words are not there to find. */
+internal fun findMarkdownTarget(
+    document: Node,
+    find: MarkdownFind?,
+    pictures: Boolean = false,
+): MarkdownFindTarget? {
     if (find == null || find.query.isEmpty() || find.occurrence < 0) return null
     var occurrence = find.occurrence
     fun visit(node: Node): MarkdownFindTarget? {
         val text =
             when (node) {
-                is Heading,
-                is Paragraph -> buildAnnotatedString {
-                        node.children().forEach {
-                            appendMarkdownInline(it, Color.Unspecified, Color.Unspecified) {}
-                        }
+                is Heading -> inlineText(node.children().toList())
+                is Paragraph ->
+                    paragraphParts(node, pictures).joinToString("") {
+                        if (it is ParagraphPart.Words) inlineText(it.nodes) else ""
                     }
-                        .text
                 is FencedCodeBlock -> node.literal.trimEnd('\n')
                 is IndentedCodeBlock -> node.literal.trimEnd('\n')
                 is HtmlBlock -> node.literal
@@ -148,20 +155,28 @@ fun MarkdownMessage(
     onFindPosition: (Float?) -> Unit = {},
 ) {
     val mathEnabled = LocalClientAppearance.current.mathRenderingEnabled
+    val pictures = LocalMessageImages.current != null
     val parser = remember(mathEnabled) { markdownParser(mathEnabled) }
     val parsed by
-        produceState<ParsedMessage?>(null, text, find, parser) {
+        produceState<ParsedMessage?>(null, text, find, parser, pictures) {
             value =
                 withContext(Dispatchers.Default) {
                     ensureActive()
                     val document = parser.parse(text)
                     ensureActive()
-                    ParsedMessage(text, document, find, findMarkdownTarget(document, find))
+                    ParsedMessage(
+                        text,
+                        document,
+                        find,
+                        pictures,
+                        findMarkdownTarget(document, find, pictures),
+                    )
                 }
         }
     val latestPosition = rememberUpdatedState(onFindPosition)
     val current = parsed
-    val matching = current?.takeIf { it.source == text && it.find == find }
+    val matching =
+        current?.takeIf { it.source == text && it.find == find && it.pictures == pictures }
     val position = remember(matching) { MarkdownFindPosition { latestPosition.value(it) } }
     LaunchedEffect(matching, find) {
         if (find != null && matching != null && matching.target == null) latestPosition.value(null)
@@ -206,14 +221,7 @@ private fun MarkdownBlocks(
                             },
                         fontWeight = FontWeight.SemiBold,
                     )
-                is Paragraph ->
-                    MarkdownBlockText(
-                        markdownInline(node),
-                        node,
-                        target,
-                        position,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
+                is Paragraph -> MarkdownParagraph(node, target, position)
                 is MarkdownMathBlock ->
                     MarkdownBlockText(
                         buildAnnotatedString {
@@ -268,6 +276,96 @@ private fun MarkdownBlocks(
         }
     }
 }
+
+/** A paragraph, with each picture in it shown as itself between its words. */
+@Composable
+private fun MarkdownParagraph(
+    node: Paragraph,
+    target: MarkdownFindTarget?,
+    position: MarkdownFindPosition,
+) {
+    val loader = LocalMessageImages.current
+    val parts = remember(node, loader != null) { paragraphParts(node, loader != null) }
+    if (loader == null || parts.none { it is ParagraphPart.Picture }) {
+        MarkdownBlockText(
+            markdownInline(node),
+            node,
+            target,
+            position,
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // The words' offsets run on across the pictures, as findMarkdownTarget counts them.
+        var offset = 0
+        parts.forEach { part ->
+            when (part) {
+                is ParagraphPart.Words -> {
+                    val text = markdownInline(part.nodes)
+                    val start = offset
+                    offset += text.length
+                    val end = offset
+                    if (text.isNotBlank())
+                        MarkdownBlockText(
+                            text,
+                            node,
+                            target
+                                ?.takeIf { it.node === node && it.start >= start && it.start < end }
+                                ?.let {
+                                    MarkdownFindTarget(node, it.start - start, minOf(it.end, end) - start)
+                                },
+                            position,
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                }
+                is ParagraphPart.Picture -> MessagePicture(part.alt, part.source, loader)
+            }
+        }
+    }
+}
+
+internal sealed interface ParagraphPart {
+    class Words(val nodes: List<Node>) : ParagraphPart
+
+    class Picture(val alt: String, val source: MessageImageSource) : ParagraphPart
+}
+
+/**
+ * A paragraph's words and, when [pictures] show, the pictures between them. Only a picture
+ * standing in the paragraph itself shows; one inside a link or emphasis stays its words.
+ */
+internal fun paragraphParts(paragraph: Node, pictures: Boolean): List<ParagraphPart> {
+    val children = paragraph.children().toList()
+    if (!pictures) return listOf(ParagraphPart.Words(children))
+    val parts = mutableListOf<ParagraphPart>()
+    var words = mutableListOf<Node>()
+    fun Node?.lineBreak() = this is SoftLineBreak || this is HardLineBreak
+    for (child in children) {
+        val source =
+            (child as? Image)?.let { classifyMessageImage(it.destination) }?.takeIf { it.isPicture() }
+        when {
+            source != null -> {
+                // The line break before a picture only parted it from the words.
+                if (words.lastOrNull().lineBreak()) words.removeAt(words.lastIndex)
+                if (words.isNotEmpty()) parts += ParagraphPart.Words(words)
+                words = mutableListOf()
+                parts += ParagraphPart.Picture(inlineText(child.children().toList()).trim(), source)
+            }
+            child.lineBreak() && words.isEmpty() && parts.lastOrNull() is ParagraphPart.Picture ->
+                Unit
+            else -> words += child
+        }
+    }
+    if (words.isNotEmpty()) parts += ParagraphPart.Words(words)
+    return parts
+}
+
+private fun inlineText(nodes: List<Node>) =
+    buildAnnotatedString {
+            nodes.forEach { appendMarkdownInline(it, Color.Unspecified, Color.Unspecified) {} }
+        }
+        .text
 
 @Composable
 private fun MarkdownCode(
@@ -393,14 +491,18 @@ private fun MarkdownBlockText(
 }
 
 @Composable
-private fun markdownInline(parent: Node): AnnotatedString {
+private fun markdownInline(parent: Node): AnnotatedString =
+    markdownInline(remember(parent) { parent.children().toList() })
+
+@Composable
+private fun markdownInline(nodes: List<Node>): AnnotatedString {
     val linkColor = MaterialTheme.colorScheme.primary
     val codeBackground = MaterialTheme.colorScheme.surfaceContainerHigh
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
-    return remember(parent, linkColor, codeBackground, uriHandler, context) {
+    return remember(nodes, linkColor, codeBackground, uriHandler, context) {
         buildAnnotatedString {
-            parent.children().forEach { node ->
+            nodes.forEach { node ->
                 appendMarkdownInline(node, linkColor, codeBackground) { destination ->
                     try {
                         uriHandler.openUri(destination)

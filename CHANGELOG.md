@@ -5,6 +5,12 @@ What changed in each version of Teethree, newest first. APKs are on the
 
 ## Unreleased
 
+- Pictures in a conversation show as pictures. A screenshot or QR code the agent points at on
+  its machine loads through a link the server signs, as on the desktop, and so do pictures on
+  the web or written into the message. Tap one to see it full screen and zoom in. Pictures you
+  attached show as thumbnails rather than their file names. Before, a picture was only its
+  words, such as "[Image: QR code]". A picture that can't load says why, such as when its file
+  is gone, and a tap tries again.
 - Agent alerts now work without T3 Connect push. The app raises them itself from its own
   connection: approvals, questions, finished work and failures. The old rules still hold: no
   alert for the chat on screen, and with "Only when a thread needs you" on, no alert for
