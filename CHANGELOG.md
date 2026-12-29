@@ -3,7 +3,9 @@
 What changed in each version of Teethree, newest first. APKs are on the
 [releases page](https://github.com/vorcigernix/teethree/releases).
 
-## Unreleased
+## 1.3 (29 December 2026)
+
+Everything since 1.2. [Release notes with screenshots](docs/releases/1.3.md).
 
 - Pictures in a conversation show as pictures. A screenshot or QR code the agent points at on
   its machine loads through a link the server signs, as on the desktop, and so do pictures on
